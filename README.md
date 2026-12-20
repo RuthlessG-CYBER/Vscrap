@@ -39,7 +39,7 @@ make its share links available in the mobile app.
 ├── website/                Next.js showcase and app download website
 │   ├── app/                Landing page, layout, and styles
 │   ├── components/         Interactive sample app preview
-│   └── public/downloads/   Public Android APK
+│   └── public/             Static icons and artwork
 └── docs/                   Local notes (excluded from Git)
 ```
 
@@ -97,59 +97,59 @@ npm start
 Open the app on your device or emulator and set **Settings → Backend URL** to
 an address it can reach:
 
-| Device | Local backend address |
-| --- | --- |
-| Physical phone on the same network | `http://<your-computer-LAN-IP>:3000` |
-| Android emulator | `http://10.0.2.2:3000` |
-| iOS simulator on the backend computer | `http://localhost:3000` |
+| Device                                | Local backend address                |
+| ------------------------------------- | ------------------------------------ |
+| Physical phone on the same network    | `http://<your-computer-LAN-IP>:3000` |
+| Android emulator                      | `http://10.0.2.2:3000`               |
+| iOS simulator on the backend computer | `http://localhost:3000`              |
 
 For production builds, set `EXPO_PUBLIC_API_URL` to the deployed backend's HTTPS
 URL before building, or enter the URL in the app's settings after installation.
 
 ## Android app downloads
 
-The website includes the release APK at
-[`website/public/downloads/vscrap.apk`](website/public/downloads/vscrap.apk).
-With the website running, visitors can use **Download for Android** or visit
-[`/downloads/vscrap.apk`](http://localhost:3001/downloads/vscrap.apk).
+The website links to the APK hosted on **GitHub Releases**, while **Cloudflare
+Workers Static Assets** hosts the static showcase. The approximately 99 MiB APK is kept outside
+the static website deployment.
 
-Open the downloaded APK on an Android device and follow its installation
-prompts. Android may ask you to allow installations from the browser. After
-installation, configure the backend URL if the build does not include one.
+The configured download is the `app-release.apk` asset on release `v1.0.0`:
 
-To publish an updated APK, copy your release build from the repository root:
-
-```bash
-cp Vscrap/android/app/build/outputs/apk/release/app-release.apk website/public/downloads/vscrap.apk
+```text
+https://github.com/RuthlessG-CYBER/Vscrap/releases/download/v1.0.0/app-release.apk
 ```
 
-You can instead use an external HTTPS download host. Copy
-`website/.env.example` to `website/.env.local` and configure:
+Copy `website/.env.example` to `website/.env.local` for local development, or
+set the following in Cloudflare's build environment:
 
 ```dotenv
-ANDROID_DOWNLOAD_URL=https://your-download-host.example/vscrap.apk
+ANDROID_DOWNLOAD_URL=https://github.com/RuthlessG-CYBER/Vscrap/releases/download/v1.0.0/app-release.apk
 # Optional: set this when a public App Store release is available.
 IOS_DOWNLOAD_URL=
 ```
 
-`ANDROID_DOWNLOAD_URL` takes precedence over the bundled APK. Without either
-source, the website shows a pending release message and a link to GitHub
-releases. Rebuild and redeploy after changing download settings or replacing
-the APK because the homepage is rendered at build time.
+The website reads this environment variable at build time and uses it for
+**Download for Android**. If no valid HTTPS URL is configured, it shows the
+pending release state. The link is pinned to `v1.0.0`; after publishing a new
+GitHub Release, update the URL and rebuild the website.
+
+Open the downloaded APK on an Android device and follow the installation
+prompts. Configure **Settings → Backend URL** if the build has no server
+address. Release artifacts are preserved locally in the ignored
+`.local-releases/` folder rather than bundled with the website.
 
 ## Configuration
 
 Local backend settings belong in `backend/.env`; local website settings belong
 in `website/.env.local`.
 
-| Setting | Component | Purpose |
-| --- | --- | --- |
-| `EXPO_PUBLIC_API_URL` | Mobile app | Backend base URL embedded at build time |
-| `ALLOWED_ORIGINS` | Backend | Comma-separated browser origins allowed by CORS |
-| `YTDLP_USER_AGENT` | Backend | Optional browser User-Agent for extraction |
-| `PORT` | Backend Docker deployment | HTTP port; defaults to `8000` |
-| `ANDROID_DOWNLOAD_URL` | Website | Public HTTPS APK URL; overrides the bundled APK |
-| `IOS_DOWNLOAD_URL` | Website | Optional public HTTPS App Store URL |
+| Setting                | Component                 | Purpose                                         |
+| ---------------------- | ------------------------- | ----------------------------------------------- |
+| `EXPO_PUBLIC_API_URL`  | Mobile app                | Backend base URL embedded at build time         |
+| `ALLOWED_ORIGINS`      | Backend                   | Comma-separated browser origins allowed by CORS |
+| `YTDLP_USER_AGENT`     | Backend                   | Optional browser User-Agent for extraction      |
+| `PORT`                 | Backend Docker deployment | HTTP port; defaults to `8000`                   |
+| `ANDROID_DOWNLOAD_URL` | Website                   | Public HTTPS GitHub Release APK URL             |
+| `IOS_DOWNLOAD_URL`     | Website                   | Optional public HTTPS App Store URL             |
 
 When present, the backend reads session cookies from `backend/cookies.txt` in
 Netscape format. Keep cookies and credentials out of source control. These
@@ -162,16 +162,16 @@ generated build output, and local notes.
 The mobile app creates a preparation job, polls its progress, then transfers
 the finished media file to the device.
 
-| Method | Path | Purpose |
-| --- | --- | --- |
-| `GET` | `/health` | Service status (`/` is also supported) |
-| `POST` | `/api/download/formats` | List available video and audio formats |
-| `POST` | `/api/download/info` | Read media metadata |
-| `POST` | `/api/download/jobs` | Create a media preparation job |
-| `GET` | `/api/download/jobs/{job_id}` | Check job status and progress |
-| `GET` | `/api/download/jobs/{job_id}/file` | Transfer a completed file |
-| `DELETE` | `/api/download/jobs/{job_id}` | Cancel a job |
-| `GET` | `/api/download/stream` | Compatibility download using `url` and optional `format` query parameters |
+| Method   | Path                               | Purpose                                                                   |
+| -------- | ---------------------------------- | ------------------------------------------------------------------------- |
+| `GET`    | `/health`                          | Service status (`/` is also supported)                                    |
+| `POST`   | `/api/download/formats`            | List available video and audio formats                                    |
+| `POST`   | `/api/download/info`               | Read media metadata                                                       |
+| `POST`   | `/api/download/jobs`               | Create a media preparation job                                            |
+| `GET`    | `/api/download/jobs/{job_id}`      | Check job status and progress                                             |
+| `GET`    | `/api/download/jobs/{job_id}/file` | Transfer a completed file                                                 |
+| `DELETE` | `/api/download/jobs/{job_id}`      | Cancel a job                                                              |
+| `GET`    | `/api/download/stream`             | Compatibility download using `url` and optional `format` query parameters |
 
 The formats endpoint accepts `{ "url": "https://your-media-host.example/video.mp4" }`.
 The info and job creation endpoints also accept an optional `format`, such as
@@ -195,25 +195,34 @@ Use the deployed HTTPS service URL in the mobile app. Configure
 `ALLOWED_ORIGINS` if a browser client needs API access. Backend temporary files
 are ephemeral; downloaded files are kept by the mobile app on the device.
 
-### Showcase website
+### Showcase website with Wrangler
 
-Set `website/` as the project root on a Next.js hosting provider. To verify and
-run a production build locally:
+The repository includes `website/wrangler.jsonc`, configured to deploy the
+Next.js static export with Cloudflare Workers Static Assets. From the
+repository root:
 
 ```bash
 cd website
 npm install
-npm run lint
-npm run typecheck
-npm run build
-npm start
+cp .env.example .env.local  # Only if .env.local does not already exist.
+npm run cf:login
+npm run deploy
 ```
 
-The production server uses port `3001`. Configure download URLs in the hosting
-provider's environment before building. The bundled APK is approximately
-99 MiB; use `ANDROID_DOWNLOAD_URL` if the provider's file or deployment limits
-require an external host. The showcase website does not require the media
-backend to run.
+Wrangler's build hook runs `npm run build` before uploading `website/out/`.
+The APK download URL is read from `.env.local` at build time. Wrangler prints
+the deployed `https://vscrap.<account>.workers.dev` address. To check the build
+and deployment configuration without publishing, run `npm run deploy:check`.
 
-See [website documentation](website/README.md) for download configuration and
-[backend documentation](backend/README.md) for backend setup details.
+For automatic GitHub deployments, connect the Worker to this repository with
+production branch `master`, root directory `website`, deploy command
+`npm run deploy`, and no separate build command (Wrangler handles it). Set
+`NODE_VERSION=22` and `ANDROID_DOWNLOAD_URL` in the build environment; local
+`.env.local` files are not committed to Git.
+
+Use `npm run dev` for local development; static exports do not use `next start`.
+GitHub serves the release APK, so the website needs neither R2 nor a running
+media backend.
+
+See [website documentation](website/README.md) for the complete Wrangler setup,
+and [backend documentation](backend/README.md) for backend setup details.

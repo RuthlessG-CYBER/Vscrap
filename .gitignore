@@ -66,3 +66,7 @@ Thumbs.db
 **/.idea/
 .vscode/
 **/.vscode/
+
+# Local release artifacts; upload APKs to GitHub Releases
+/.local-releases/
+/website/public/downloads/*.apk

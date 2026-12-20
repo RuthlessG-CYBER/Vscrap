@@ -282,13 +282,7 @@ export default function Home() {
           <p>Take your little corner of the internet with you.</p>
           <div className="download-actions">
             {downloads.android ? (
-              <a
-                className="button button-cream"
-                href={downloads.android}
-                download={
-                  downloads.android.startsWith("/") ? "vscrap.apk" : undefined
-                }
-              >
+              <a className="button button-cream" href={downloads.android}>
                 <Smartphone size={20} /> Download for Android{" "}
                 <ArrowDownToLine size={18} />
               </a>

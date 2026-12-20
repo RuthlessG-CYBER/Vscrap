@@ -4,3 +4,7 @@ out/
 *.tsbuildinfo
 .env*
 !.env.example
+
+# Wrangler local state and local binding values
+.wrangler/
+.dev.vars*
