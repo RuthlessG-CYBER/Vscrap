@@ -1,0 +1,73 @@
+{
+  "expo": {
+    "name": "VScrap",
+    "slug": "vscrap",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "vscrap",
+    "primaryColor": "#2F6BFF",
+    "icon": "./assets/images/icon.png",
+    "userInterfaceStyle": "automatic",
+    "description": "VScrap is a local-first media companion that lets you download and manage media files from your own self-hosted backend server. Paste a direct HTTPS media link or a supported share URL to queue it for download, then browse, search, share, and save files from your personal library. No cloud accounts, no tracking — your files stay on your device.",
+    "ios": {
+      "bundleIdentifier": "com.vscrap.app",
+      "supportsTablet": false
+    },
+    "android": {
+      "predictiveBackGestureEnabled": false,
+      "package": "com.vscrap.app"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "server",
+      "favicon": "./assets/images/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#1E1E1C",
+          "image": "./assets/images/splash-icon.png",
+          "imageWidth": 200
+        }
+      ],
+      "expo-sharing",
+      "expo-web-browser",
+      "expo-image",
+      "expo-status-bar"
+    ],
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": true
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "5c7388e7-1968-4e2e-a4b9-83dbc844b51f"
+      },
+      "author": "RuthlessG-CYBER",
+      "category": "Multimedia",
+      "description": "VScrap is a local-first media companion that lets you download and manage media files from your own self-hosted backend server. Paste a direct HTTPS media link or a supported share URL to queue it for download, then browse, search, share, and save files from your personal library. No cloud accounts, no tracking — your files stay on your device.",
+      "keywords": [
+        "media downloader",
+        "local-first",
+        "self-hosted",
+        "media manager",
+        "video player",
+        "offline media",
+        "audio manager"
+      ],
+      "privacyPolicyUrl": "https://github.com/RuthlessG-CYBER/vscrap/blob/main/PRIVACY.md",
+      "privacy_policy_url": "https://github.com/RuthlessG-CYBER/vscrap/blob/main/PRIVACY.md",
+      "termsUrl": "https://github.com/RuthlessG-CYBER/vscrap/blob/main/TERMS.md",
+      "terms_url": "https://github.com/RuthlessG-CYBER/vscrap/blob/main/TERMS.md",
+      "supportUrl": "https://github.com/RuthlessG-CYBER/vscrap/issues",
+      "support_url": "https://github.com/RuthlessG-CYBER/vscrap/issues"
+    }
+  }
+}
