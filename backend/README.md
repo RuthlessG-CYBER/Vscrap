@@ -135,3 +135,19 @@ list and provide a readable summary in `error`. The status code is unchanged.
 For example, a 422 extraction failure reports why the source could not be
 read instead of the app displaying only `HTTP 422`. Redeploy the backend to
 apply this compatibility fix; no APK rebuild is required.
+
+## Updating yt-dlp
+
+The backend uses yt-dlp's nightly channel for current extractor fixes. With the
+backend virtual environment activated:
+
+```bash
+python -m pip install --upgrade --pre "yt-dlp[default]"
+python -m yt_dlp --version
+python -m unittest discover -s tests -v
+```
+
+After validating an update, set the yt-dlp version in `requirements.txt` to the
+installed package version, commit the dependency change, and redeploy Render.
+This keeps the local environment and Docker deployment on the same tested
+release. Updating the local virtual environment alone does not update Render.
