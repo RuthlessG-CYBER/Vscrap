@@ -1,5 +1,7 @@
+import json
 import os
 import re
+import subprocess
 import threading
 import uuid
 from pathlib import Path
@@ -140,7 +142,10 @@ def _job_dir() -> Path:
 
 def _resolve_video_format(format_id: str | None) -> str:
     if not format_id:
-        return "bestvideo*+bestaudio/best"
+        # Instagram progressive streams can have unknown codec metadata. The
+        # starred selector treats those as already containing audio and can
+        # discard a separate audio stream. Prefer an explicit video/audio pair.
+        return "bestvideo+bestaudio/best"
     match = re.fullmatch(r"video:(\d{3,4})", format_id)
     if match:
         height = int(match.group(1))
@@ -161,21 +166,58 @@ def _finish_path(folder: Path, path: str, expected_ext: str) -> str:
     return str(candidate)
 
 
+def _verify_video_audio(path: str, info: dict) -> None:
+    """Do not deliver a silent file when the source advertises an audio track."""
+    formats = info.get("formats") or [info]
+    if not any(
+        item.get("acodec") not in (None, "none", "unknown")
+        for item in formats
+    ):
+        # Some sources genuinely have no sound; unknown metadata alone is not
+        # evidence that an audio track should exist.
+        return
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "a",
+                "-show_entries", "stream=index", "-of", "json", path,
+            ],
+            check=True, capture_output=True, text=True, timeout=30,
+        )
+        streams = json.loads(result.stdout).get("streams", [])
+    except FileNotFoundError as exc:
+        raise ValueError(
+            "The backend needs ffprobe (included with ffmpeg) to verify video audio."
+        ) from exc
+    except (subprocess.SubprocessError, ValueError) as exc:
+        raise ValueError("The backend could not verify the downloaded video's audio.") from exc
+    if not streams:
+        raise ValueError(
+            "The downloaded video is missing its audio track. "
+            "Please retry or choose another format; the file was not delivered."
+        )
+
+
 def download_video(url: str, format_id: str | None = None, progress_callback=None, cancel_event=None) -> str:
     folder = _job_dir()
     cancel_event = cancel_event or threading.Event()
     _register_download(cancel_event)
     try:
         options = _download_options(url, folder, cancel_event, progress_callback)
+        completed_paths: list[str] = []
         options.update({
             "format": _resolve_video_format(format_id),
             "merge_output_format": "mp4",
+            "post_hooks": [completed_paths.append],
         })
         _raise_if_cancelled(cancel_event)
         with yt_dlp.YoutubeDL(options) as ydl:
             info = ydl.extract_info(url, download=True)
-            path = ydl.prepare_filename(info)
-        return _finish_path(folder, path, "mp4")
+            path = completed_paths[-1] if completed_paths else ydl.prepare_filename(info)
+        path = _finish_path(folder, path, "mp4")
+        _verify_video_audio(path, info)
+        _raise_if_cancelled(cancel_event)
+        return path
     except BaseException:
         import shutil
         shutil.rmtree(folder, ignore_errors=True)

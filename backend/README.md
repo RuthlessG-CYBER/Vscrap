@@ -84,3 +84,25 @@ or when the temporary file expires.
 The backend validates URL schemes, social hostnames, and public DNS results;
 direct URLs must use a common media file extension. Temporary files are cleaned
 up after transfer or expiry. No maximum download size is configured.
+
+## Video audio checks
+
+Video downloads prefer an explicit video-only and audio-only pair before
+falling back to a combined stream. This avoids trusting unknown Instagram
+codec metadata as proof that a video already contains audio. The backend uses
+the final postprocessed file path and checks the output with ffprobe when the
+source advertises a known audio codec. A missing audio track fails the job
+instead of delivering a silent file. Sources with no known audio track remain
+supported; the backend cannot recreate audio that the source does not expose.
+
+Run the offline regression suite from `backend/` with the virtual environment
+activated:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The merge integration test uses generated local media and requires ffmpeg and
+ffprobe. It does not contact Instagram or use platform cookies. Redeploy the
+backend to apply download fixes; existing silent files must be downloaded
+again. No APK rebuild is needed for this backend change.
