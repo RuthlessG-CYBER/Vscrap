@@ -1,119 +1,219 @@
 # VScrap
 
-VScrap is a mobile media downloader with an Expo frontend and an Express
-backend. The backend handles direct media URLs and resolves supported
-YouTube, Instagram, and Facebook links with `yt-dlp`.
+VScrap is a mobile media companion with an Expo / React Native app, a Python
+FastAPI backend, and a Next.js showcase website where visitors can download the
+Android release APK.
+
+Paste a supported media link, choose an available format, track downloads, and
+browse saved files in your local library. No end-user account is required.
+Only download media you own or have permission to save.
+
+## Features
+
+- **Media downloads:** direct HTTPS media files and supported share links, with
+  available video and audio format options.
+- **Download queue:** progress tracking and controls for managing transfers.
+- **Local library:** search, filter, open, and share downloaded media, with an
+  option to save completed downloads to the device gallery.
+- **Preferences:** light, dark, and system appearance, download settings, and a
+  configurable backend URL.
+- **Showcase website:** responsive landing page, interactive sample app preview,
+  feature highlights, FAQs, and Android APK downloads.
+
+The backend uses `yt-dlp` and ffmpeg to prepare media. Source availability and
+formats vary. The mobile app validates direct HTTPS links and uses an allowed
+host list for share links; backend support for a platform does not automatically
+make its share links available in the mobile app.
 
 ## Project layout
 
 ```text
 .
-├── VScrap/       Expo / React Native app
-├── backend/      Express API and media extractor
-├── docs/         Local project notes (excluded from Git)
-└── cookies.txt   Local platform cookie jar (excluded from Git)
+├── Vscrap/                 Expo / React Native mobile app
+│   ├── src/                Screens, components, stores, and services
+│   └── assets/             App icons and artwork
+├── backend/                FastAPI API and media processing
+│   ├── app/                Routes, configuration, and download services
+│   ├── Dockerfile          Backend container with ffmpeg
+│   └── render.yaml         Render deployment blueprint
+├── website/                Next.js showcase and app download website
+│   ├── app/                Landing page, layout, and styles
+│   ├── components/         Interactive sample app preview
+│   └── public/downloads/   Public Android APK
+└── docs/                   Local notes (excluded from Git)
 ```
 
-Keep credentials and cookie files out of source control. The root `.gitignore`
-excludes local environment files, cookies, dependencies, build output, and the
-`docs/` folder.
+Directory names are case-sensitive: the mobile project is `Vscrap/`.
 
 ## Run locally
 
+You can run the showcase website on its own. Media downloads inside the mobile
+app require a running backend.
+
+### Showcase website
+
+Use Node.js 20.9 or newer and npm:
+
+```bash
+cd website
+npm install
+npm run dev
+```
+
+Open [http://localhost:3001](http://localhost:3001). The website runs on port
+`3001`, leaving port `3000` available for the backend. Its interactive preview
+uses sample media rather than making requests to the backend.
+
 ### Backend
+
+Use Python 3.12 (the Docker image's version) and install ffmpeg on your system
+for video merging and audio conversion. From the repository root:
 
 ```bash
 cd backend
-npm install
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+source .venv/bin/activate
+pip install --pre -r requirements.txt
+uvicorn main:app --host 0.0.0.0 --port 3000
 ```
 
-Create `backend/.env` with the settings you need. For local development, the
-backend uses port `3000` by default. To enable posts that require a signed-in
-platform session, set the cookie jar path:
+Check [http://localhost:3000/health](http://localhost:3000/health) for service
+status. FastAPI's interactive API documentation is available at
+[http://localhost:3000/docs](http://localhost:3000/docs).
+
+The local command explicitly selects port `3000`. The Docker deployment uses
+`PORT` when supplied and otherwise listens on `8000`.
+
+### Mobile app
+
+In another terminal, from the repository root:
+
+```bash
+cd Vscrap
+npm install
+npm start
+```
+
+Open the app on your device or emulator and set **Settings → Backend URL** to
+an address it can reach:
+
+| Device | Local backend address |
+| --- | --- |
+| Physical phone on the same network | `http://<your-computer-LAN-IP>:3000` |
+| Android emulator | `http://10.0.2.2:3000` |
+| iOS simulator on the backend computer | `http://localhost:3000` |
+
+For production builds, set `EXPO_PUBLIC_API_URL` to the deployed backend's HTTPS
+URL before building, or enter the URL in the app's settings after installation.
+
+## Android app downloads
+
+The website includes the release APK at
+[`website/public/downloads/vscrap.apk`](website/public/downloads/vscrap.apk).
+With the website running, visitors can use **Download for Android** or visit
+[`/downloads/vscrap.apk`](http://localhost:3001/downloads/vscrap.apk).
+
+Open the downloaded APK on an Android device and follow its installation
+prompts. Android may ask you to allow installations from the browser. After
+installation, configure the backend URL if the build does not include one.
+
+To publish an updated APK, copy your release build from the repository root:
+
+```bash
+cp Vscrap/android/app/build/outputs/apk/release/app-release.apk website/public/downloads/vscrap.apk
+```
+
+You can instead use an external HTTPS download host. Copy
+`website/.env.example` to `website/.env.local` and configure:
 
 ```dotenv
-YTDLP_COOKIES_FILE=/absolute/path/to/cookies.txt
+ANDROID_DOWNLOAD_URL=https://your-download-host.example/vscrap.apk
+# Optional: set this when a public App Store release is available.
+IOS_DOWNLOAD_URL=
 ```
 
-The cookie jar must use Netscape format. It can contain cookies from multiple
-platforms. Keep the file private and never commit it. Run the API with:
-
-```bash
-npm start
-```
-
-### Frontend
-
-In another terminal:
-
-```bash
-cd VScrap
-npm install
-npm start
-```
-
-Set the backend address in the app's **Settings → Backend URL**. For a
-production app build, provide `EXPO_PUBLIC_API_URL` with the deployed backend
-URL before building. For local development on the same computer, the backend
-defaults to port `3000`.
-
-## API
-
-The backend listens on `PORT` (default `3000`). Its root URL (`GET /`) returns
-service status. Download endpoints are:
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| `POST` | `/api/download/formats` | List available video and audio formats |
-| `POST` | `/api/download/info` | Return media metadata before downloading |
-| `GET` | `/api/download/stream` | Stream a validated media file |
-
-The formats and info endpoints accept JSON such as:
-
-```json
-{ "url": "https://www.instagram.com/reel/example/" }
-```
-
-The stream endpoint accepts `url` and optional `format` query parameters.
-
-## Deploy the backend on Render
-
-The Git repository connected to Render must contain the `backend/` directory.
-Create a Render **Web Service** with:
-
-- **Root Directory:** `backend`
-- **Build Command:** `npm install && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`
-- **Start Command:** `npm start`
-
-Set `NODE_ENV` to `production` in the service's environment settings. Render
-provides `PORT` automatically. For session based extraction, add a Render
-Secret File named `cookies.txt` containing the Netscape cookie jar and set:
-
-```text
-YTDLP_COOKIES_FILE=/etc/secrets/cookies.txt
-```
-
-The backend copies Render's read-only secret file into a private writable
-temporary location for `yt-dlp`, which updates its cookie jar during use.
-
-Use the service's HTTPS URL as the frontend backend address. For mobile builds,
-set `EXPO_PUBLIC_API_URL` to that URL when building the app. If using the app
-in a web browser, set `ALLOWED_ORIGINS` on the backend to the web app's origin.
+`ANDROID_DOWNLOAD_URL` takes precedence over the bundled APK. Without either
+source, the website shows a pending release message and a link to GitHub
+releases. Rebuild and redeploy after changing download settings or replacing
+the APK because the homepage is rendered at build time.
 
 ## Configuration
 
-The backend reads optional settings from environment variables, including:
+Local backend settings belong in `backend/.env`; local website settings belong
+in `website/.env.local`.
 
-| Variable | Default | Purpose |
+| Setting | Component | Purpose |
 | --- | --- | --- |
-| `PORT` | `3000` | HTTP port (`PORT` is assigned by Render) |
-| `NODE_ENV` | `development` | Runtime environment |
-| `ALLOWED_ORIGINS` | empty | Comma-separated browser origins allowed by CORS |
-| `YTDLP_COOKIES_FILE` | unset | Path to the server-side cookie jar |
-| `MAX_DOWNLOAD_BYTES` | 500 MiB | Maximum streamed file size |
-| `MAX_VIDEO_HEIGHT` | `2160` | Maximum requested video resolution |
+| `EXPO_PUBLIC_API_URL` | Mobile app | Backend base URL embedded at build time |
+| `ALLOWED_ORIGINS` | Backend | Comma-separated browser origins allowed by CORS |
+| `YTDLP_USER_AGENT` | Backend | Optional browser User-Agent for extraction |
+| `PORT` | Backend Docker deployment | HTTP port; defaults to `8000` |
+| `ANDROID_DOWNLOAD_URL` | Website | Public HTTPS APK URL; overrides the bundled APK |
+| `IOS_DOWNLOAD_URL` | Website | Optional public HTTPS App Store URL |
 
-No end-user account login is required by this app. Platform cookies, when
-configured, are used only by the backend extractor.
+When present, the backend reads session cookies from `backend/cookies.txt` in
+Netscape format. Keep cookies and credentials out of source control. These
+cookies are used by the backend extractor, not as an end-user login system.
+The `.gitignore` excludes cookies, local environment files, dependencies,
+generated build output, and local notes.
+
+## API
+
+The mobile app creates a preparation job, polls its progress, then transfers
+the finished media file to the device.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | Service status (`/` is also supported) |
+| `POST` | `/api/download/formats` | List available video and audio formats |
+| `POST` | `/api/download/info` | Read media metadata |
+| `POST` | `/api/download/jobs` | Create a media preparation job |
+| `GET` | `/api/download/jobs/{job_id}` | Check job status and progress |
+| `GET` | `/api/download/jobs/{job_id}/file` | Transfer a completed file |
+| `DELETE` | `/api/download/jobs/{job_id}` | Cancel a job |
+| `GET` | `/api/download/stream` | Compatibility download using `url` and optional `format` query parameters |
+
+The formats endpoint accepts `{ "url": "https://your-media-host.example/video.mp4" }`.
+The info and job creation endpoints also accept an optional `format`, such as
+`"video:720"`. Use a format returned for the source URL.
+
+Temporary backend files are removed after delivery or expiry; the configured
+expiry is 15 minutes. See [backend documentation](backend/README.md) for the
+compatibility routes and implementation details.
+
+## Production deployment
+
+### Backend on Render
+
+The existing [Render blueprint](backend/render.yaml) builds
+[`backend/Dockerfile`](backend/Dockerfile), which installs Python dependencies
+and ffmpeg and runs Uvicorn. Import the repository as a Render Blueprint and
+select `backend/render.yaml` when prompted for its location. The health check
+uses `/health`.
+
+Use the deployed HTTPS service URL in the mobile app. Configure
+`ALLOWED_ORIGINS` if a browser client needs API access. Backend temporary files
+are ephemeral; downloaded files are kept by the mobile app on the device.
+
+### Showcase website
+
+Set `website/` as the project root on a Next.js hosting provider. To verify and
+run a production build locally:
+
+```bash
+cd website
+npm install
+npm run lint
+npm run typecheck
+npm run build
+npm start
+```
+
+The production server uses port `3001`. Configure download URLs in the hosting
+provider's environment before building. The bundled APK is approximately
+99 MiB; use `ANDROID_DOWNLOAD_URL` if the provider's file or deployment limits
+require an external host. The showcase website does not require the media
+backend to run.
+
+See [website documentation](website/README.md) for download configuration and
+[backend documentation](backend/README.md) for backend setup details.
