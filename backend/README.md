@@ -126,3 +126,12 @@ Commit and push the backend changes, then redeploy the latest commit on Render.
 Existing silent files must be downloaded again. No APK rebuild is needed for
 this backend change. Synthetic tests do not establish that a particular reel's
 audio is available; testing that requires its URL or the downloaded media file.
+
+## API error messages
+
+HTTP errors include both FastAPI's `detail` field and a readable `error` field
+for existing VScrap APKs. Validation errors keep their structured `detail`
+list and provide a readable summary in `error`. The status code is unchanged.
+For example, a 422 extraction failure reports why the source could not be
+read instead of the app displaying only `HTTP 422`. Redeploy the backend to
+apply this compatibility fix; no APK rebuild is required.

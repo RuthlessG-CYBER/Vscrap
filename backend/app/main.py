@@ -2,9 +2,12 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import router
+from app.api.errors import http_error_response, validation_error_response
 from app.core.config import DOWNLOAD_ROOT, allowed_origins
 from app.services.download_jobs import download_jobs
 
@@ -34,6 +37,8 @@ def create_app() -> FastAPI:
         allow_headers=["Content-Type", "Authorization"],
         expose_headers=["Content-Disposition", "Content-Length", "Content-Type"],
     )
+    application.add_exception_handler(HTTPException, http_error_response)
+    application.add_exception_handler(RequestValidationError, validation_error_response)
     application.include_router(router)
     return application
 
