@@ -1,8 +1,11 @@
 import logging
 import os
 import re
+import shutil
+import tempfile
 import threading
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -60,15 +63,52 @@ def _unregister_download(cancel_event: threading.Event) -> None:
         _active_downloads.discard(cancel_event)
 
 def _cookiefile_for(url: str) -> str | None:
-    host = (urlparse(url).hostname or "").lower()
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
     is_social_host = any(
         host == domain or host.endswith("." + domain)
         for domain in ALLOWED_DOMAINS
     )
     if not is_social_host:
         return None
-    cookie_path = ROOT / "cookies.txt"
-    return str(cookie_path) if cookie_path.is_file() else None
+    configured = os.getenv("YTDLP_COOKIES_FILE", "").strip()
+    if configured:
+        cookie_path = Path(configured).expanduser()
+        if not cookie_path.is_absolute():
+            cookie_path = ROOT / cookie_path
+        if not cookie_path.is_file():
+            raise ValueError(
+                "The configured Instagram cookies file is missing. "
+                "Check YTDLP_COOKIES_FILE and the Render Secret Files filename."
+            )
+        return str(cookie_path)
+    for cookie_path in (ROOT / "cookies.txt", Path("/etc/secrets/cookies.txt")):
+        if cookie_path.is_file():
+            return str(cookie_path)
+    return None
+
+
+@contextmanager
+def _youtube_dl(options: dict):
+    """Give each extraction a writable cookie jar without modifying secrets."""
+    cookiefile = options.get("cookiefile")
+    if not cookiefile:
+        with yt_dlp.YoutubeDL(options) as ydl:
+            yield ydl
+        return
+    # yt-dlp saves updated cookies when it closes. Render mounts secret files
+    # read-only, and concurrent extractions must not write the same cookie jar.
+    with tempfile.TemporaryDirectory(prefix="vscrap-cookies-") as temporary:
+        writable = Path(temporary) / "cookies.txt"
+        try:
+            shutil.copyfile(cookiefile, writable)
+            writable.chmod(0o600)
+        except OSError as exc:
+            raise ValueError(
+                "The backend could not read its cookies file. "
+                "Check the Render Secret Files filename and permissions."
+            ) from exc
+        with yt_dlp.YoutubeDL({**options, "cookiefile": str(writable)}) as ydl:
+            yield ydl
 
 
 def _base_options(url: str) -> dict:
@@ -91,7 +131,7 @@ def _base_options(url: str) -> dict:
 def get_info(url: str) -> dict:
     options = _base_options(url)
     options["skip_download"] = True
-    with yt_dlp.YoutubeDL(options) as ydl:
+    with _youtube_dl(options) as ydl:
         return ydl.extract_info(url, download=False)
 
 
@@ -200,7 +240,7 @@ def _recover_video_audio(url: str, info: dict, folder: Path, cancel_event, progr
         }
         metadata["formats"] = [dict(candidate)]
         try:
-            with yt_dlp.YoutubeDL(options) as ydl:
+            with _youtube_dl(options) as ydl:
                 recovered = ydl.process_ie_result(metadata, download=True)
                 path = completed[-1] if completed else ydl.prepare_filename(recovered)
             if audio_stream(probe_streams(path)):
@@ -251,7 +291,7 @@ def download_video(url: str, format_id: str | None = None, progress_callback=Non
             "post_hooks": [completed_paths.append],
         })
         _raise_if_cancelled(cancel_event)
-        with yt_dlp.YoutubeDL(options) as ydl:
+        with _youtube_dl(options) as ydl:
             info = ydl.extract_info(url, download=True)
             path = completed_paths[-1] if completed_paths else ydl.prepare_filename(info)
         path = _finish_path(folder, path, "mp4")
@@ -259,7 +299,6 @@ def download_video(url: str, format_id: str | None = None, progress_callback=Non
         _raise_if_cancelled(cancel_event)
         return path
     except BaseException:
-        import shutil
         shutil.rmtree(folder, ignore_errors=True)
         raise
     finally:
@@ -285,12 +324,11 @@ def download_audio(url: str, format_id: str | None = None, progress_callback=Non
             }],
         })
         _raise_if_cancelled(cancel_event)
-        with yt_dlp.YoutubeDL(options) as ydl:
+        with _youtube_dl(options) as ydl:
             info = ydl.extract_info(url, download=True)
             output = Path(ydl.prepare_filename(info)).with_suffix(".mp3")
         return _finish_path(folder, str(output), "mp3")
     except BaseException:
-        import shutil
         shutil.rmtree(folder, ignore_errors=True)
         raise
     finally:

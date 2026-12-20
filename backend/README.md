@@ -74,9 +74,15 @@ or when the temporary file expires.
   the documented local command uses port `3000` for the app.
 - `ALLOWED_ORIGINS`: comma-separated browser origins; native React Native
   requests do not send an Origin header.
-- The backend reads `backend/cookies.txt` directly for supported social sites
-  when that file exists. It must use Netscape format. Never commit session
-  cookies or expose them in the app.
+- `YTDLP_COOKIES_FILE`: optional path to a Netscape-format session cookie file.
+  On Render, add a Secret File named `cookies.txt` and set this variable to
+  `/etc/secrets/cookies.txt`. Without an override, the backend checks local
+  `backend/cookies.txt`, then `/etc/secrets/cookies.txt`. An explicitly configured
+  file that is missing causes a configuration error rather than silently
+  continuing without cookies. Never commit session cookies or expose them in
+  the app. Each yt-dlp call uses an isolated temporary copy with mode `0600`,
+  so read-only Render secrets are never modified. The copy is deleted after
+  extraction, including when extraction fails.
 - `YTDLP_USER_AGENT`: optional full browser User-Agent from the same browser
   session used to export the cookies. Add it to `.env` if needed. Instagram may
   reject extraction even when a cookie file is present.

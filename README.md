@@ -146,13 +146,17 @@ in `website/.env.local`.
 | ---------------------- | ------------------------- | ----------------------------------------------- |
 | `EXPO_PUBLIC_API_URL`  | Mobile app                | Backend base URL embedded at build time         |
 | `ALLOWED_ORIGINS`      | Backend                   | Comma-separated browser origins allowed by CORS |
+| `YTDLP_COOKIES_FILE` | Backend | Optional cookie jar path; use `/etc/secrets/cookies.txt` for a Render Secret File |
 | `YTDLP_USER_AGENT`     | Backend                   | Optional browser User-Agent for extraction      |
 | `PORT`                 | Backend Docker deployment | HTTP port; defaults to `8000`                   |
 | `ANDROID_DOWNLOAD_URL` | Website                   | Public HTTPS GitHub Release APK URL             |
 | `IOS_DOWNLOAD_URL`     | Website                   | Optional public HTTPS App Store URL             |
 
-When present, the backend reads session cookies from `backend/cookies.txt` in
-Netscape format. Keep cookies and credentials out of source control. These
+Set `YTDLP_COOKIES_FILE` to a Netscape-format session cookie file. Without an
+override, the backend checks `backend/cookies.txt`, then Render's
+`/etc/secrets/cookies.txt`. On Render, add a Secret File named `cookies.txt` and
+set `YTDLP_COOKIES_FILE=/etc/secrets/cookies.txt`. Each extraction uses a private
+writable copy, leaving the original secret unchanged. Keep cookies and credentials out of source control. These
 cookies are used by the backend extractor, not as an end-user login system.
 The `.gitignore` excludes cookies, local environment files, dependencies,
 generated build output, and local notes.
