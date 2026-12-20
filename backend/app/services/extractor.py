@@ -1,7 +1,6 @@
-import json
+import logging
 import os
 import re
-import subprocess
 import threading
 import uuid
 from pathlib import Path
@@ -10,8 +9,10 @@ from urllib.parse import urlparse
 import yt_dlp
 from app.core.config import BASE_DIR, DOWNLOAD_ROOT
 from app.core.security import ALLOWED_DOMAINS, is_allowed, is_audio_url
+from app.services.video_audio import audio_stream, is_mobile_audio, make_mobile_video, probe_streams
 
 ROOT = BASE_DIR
+logger = logging.getLogger(__name__)
 _active_downloads: set[threading.Event] = set()
 _active_downloads_lock = threading.Lock()
 
@@ -166,36 +167,75 @@ def _finish_path(folder: Path, path: str, expected_ext: str) -> str:
     return str(candidate)
 
 
-def _verify_video_audio(path: str, info: dict) -> None:
-    """Do not deliver a silent file when the source advertises an audio track."""
+def _is_instagram(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
+    return host == "instagram.com" or host.endswith(".instagram.com")
+
+
+def _audio_candidates(info: dict) -> list[dict]:
+    """Prefer separate audio, then alternative combined/unknown streams."""
+    formats = [
+        item for item in reversed(info.get("formats") or [])
+        if item.get("url") and item.get("acodec") != "none"
+        and not item.get("has_drm") and item.get("format_id") != info.get("format_id")
+    ]
+    separate = [item for item in formats if item.get("vcodec") == "none"]
+    combined = [item for item in formats if item.get("vcodec") != "none"]
+    return (separate + combined)[:3]
+
+
+def _recover_video_audio(url: str, info: dict, folder: Path, cancel_event, progress_callback) -> str | None:
+    for index, candidate in enumerate(_audio_candidates(info)):
+        _raise_if_cancelled(cancel_event)
+        candidate_folder = folder / "audio-recovery" / str(index)
+        candidate_folder.mkdir(parents=True)
+        options = _download_options(url, candidate_folder, cancel_event, progress_callback)
+        completed: list[str] = []
+        # Reuse the extractor's available formats. Do not guess CDN URLs, fetch
+        # unrelated music, or repeat the Instagram page extraction.
+        options.update({"format": lambda context: iter(context["formats"]), "post_hooks": [completed.append]})
+        metadata = {
+            key: info[key] for key in ("id", "title", "http_headers", "webpage_url", "extractor", "extractor_key")
+            if key in info
+        }
+        metadata["formats"] = [dict(candidate)]
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                recovered = ydl.process_ie_result(metadata, download=True)
+                path = completed[-1] if completed else ydl.prepare_filename(recovered)
+            if audio_stream(probe_streams(path)):
+                return path
+        except (yt_dlp.utils.DownloadError, ValueError):
+            # An expired/unavailable alternative need not prevent trying the
+            # remaining formats. Do not log signed URLs or session information.
+            _raise_if_cancelled(cancel_event)
+    return None
+
+
+def _prepare_video_audio(path: str, info: dict, url: str, folder: Path, cancel_event, progress_callback=None) -> str:
+    streams = probe_streams(path)
+    if not any(stream.get("codec_type") == "video" for stream in streams):
+        raise ValueError("The downloaded file does not contain a video track.")
+    stream = audio_stream(streams)
+    if stream:
+        logger.info("Downloaded audio codec=%s profile=%s", stream.get("codec_name"), stream.get("profile"))
+        return path if is_mobile_audio(path, stream) else make_mobile_video(path, None, cancel_event)
+
     formats = info.get("formats") or [info]
-    if not any(
-        item.get("acodec") not in (None, "none", "unknown")
-        for item in formats
-    ):
-        # Some sources genuinely have no sound; unknown metadata alone is not
-        # evidence that an audio track should exist.
-        return
-    try:
-        result = subprocess.run(
-            [
-                "ffprobe", "-v", "error", "-select_streams", "a",
-                "-show_entries", "stream=index", "-of", "json", path,
-            ],
-            check=True, capture_output=True, text=True, timeout=30,
-        )
-        streams = json.loads(result.stdout).get("streams", [])
-    except FileNotFoundError as exc:
+    # Preserve deliberately silent non-Instagram clips only when the source
+    # explicitly identifies all formats as silent. Unknown is never proof.
+    if not _is_instagram(url) and all(item.get("acodec") == "none" for item in formats):
+        return path
+    logger.warning("Downloaded video has no audio stream; checking source alternatives")
+    recovered = _recover_video_audio(url, info, folder, cancel_event, progress_callback)
+    if recovered:
+        return make_mobile_video(path, recovered, cancel_event)
+    if _is_instagram(url):
         raise ValueError(
-            "The backend needs ffprobe (included with ffmpeg) to verify video audio."
-        ) from exc
-    except (subprocess.SubprocessError, ValueError) as exc:
-        raise ValueError("The backend could not verify the downloaded video's audio.") from exc
-    if not streams:
-        raise ValueError(
-            "The downloaded video is missing its audio track. "
-            "Please retry or choose another format; the file was not delivered."
+            "Instagram did not provide a downloadable audio track for this video. "
+            "No silent file was saved. Audio can be unavailable even when it plays in Instagram."
         )
+    raise ValueError("The source did not provide a usable audio track; the file was not delivered.")
 
 
 def download_video(url: str, format_id: str | None = None, progress_callback=None, cancel_event=None) -> str:
@@ -215,7 +255,7 @@ def download_video(url: str, format_id: str | None = None, progress_callback=Non
             info = ydl.extract_info(url, download=True)
             path = completed_paths[-1] if completed_paths else ydl.prepare_filename(info)
         path = _finish_path(folder, path, "mp4")
-        _verify_video_audio(path, info)
+        path = _prepare_video_audio(path, info, url, folder, cancel_event, progress_callback)
         _raise_if_cancelled(cancel_event)
         return path
     except BaseException:

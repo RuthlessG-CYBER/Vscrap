@@ -87,13 +87,22 @@ up after transfer or expiry. No maximum download size is configured.
 
 ## Video audio checks
 
-Video downloads prefer an explicit video-only and audio-only pair before
-falling back to a combined stream. This avoids trusting unknown Instagram
-codec metadata as proof that a video already contains audio. The backend uses
-the final postprocessed file path and checks the output with ffprobe when the
-source advertises a known audio codec. A missing audio track fails the job
-instead of delivering a silent file. Sources with no known audio track remain
-supported; the backend cannot recreate audio that the source does not expose.
+The backend probes the actual downloaded file with ffprobe, including streams
+whose codec metadata is unknown. If the selected video has no audio, it tries
+up to three audio or alternate combined streams advertised by the same source
+and merges a usable audio track into the original picture. It does not fetch
+unrelated music or synthesize missing audio.
+
+Nonstandard audio is converted to stereo AAC-LC at 48 kHz in an MP4 container
+for phone player compatibility. The video track is copied without re-encoding;
+already compatible AAC-LC files avoid another conversion. Conversion has a
+10-minute timeout and stops when a download is cancelled. The completed file
+is probed again before the job can be marked successful.
+
+If Instagram supplies no usable audio, the job reports that clearly instead of
+delivering another silent file. Deliberately silent non-Instagram sources whose
+formats are explicitly marked as having no audio remain supported. There is
+no way to recreate music that Instagram does not expose to the downloader.
 
 Run the offline regression suite from `backend/` with the virtual environment
 activated:
@@ -102,7 +111,12 @@ activated:
 python -m unittest discover -s tests -v
 ```
 
-The merge integration test uses generated local media and requires ffmpeg and
-ffprobe. It does not contact Instagram or use platform cookies. Redeploy the
-backend to apply download fixes; existing silent files must be downloaded
-again. No APK rebuild is needed for this backend change.
+The integration tests generate local video and tone fixtures and require
+ffmpeg/ffprobe. They check split-stream recovery, unknown metadata, codec
+conversion, decoded audio samples, and cleanup after failed downloads. Tests
+do not contact Instagram or use platform cookies.
+
+Commit and push the backend changes, then redeploy the latest commit on Render.
+Existing silent files must be downloaded again. No APK rebuild is needed for
+this backend change. Synthetic tests do not establish that a particular reel's
+audio is available; testing that requires its URL or the downloaded media file.

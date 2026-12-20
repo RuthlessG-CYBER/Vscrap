@@ -1,98 +1,152 @@
-"""Offline regressions for Instagram-like split streams and audio validation."""
+"""Offline regressions for missing Instagram audio and phone playback codecs."""
+import array
 import copy
-import json
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import yt_dlp
+from app.services import extractor, video_audio
 
-from app.services import extractor
-
-
-FORMATS = [
-    {"format_id": "audio", "ext": "m4a", "vcodec": "none", "acodec": "aac"},
-    {"format_id": "video", "ext": "mp4", "height": 720, "vcodec": "h264", "acodec": "none"},
-    {"format_id": "progressive", "ext": "mp4", "height": 1080, "vcodec": "unknown", "acodec": "unknown"},
-]
-
-
-def select(format_id=None):
-    formats = [{**f, "url": f"https://example.com/{f['format_id']}"} for f in FORMATS]
-    with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
-        selector = ydl.build_format_selector(extractor._resolve_video_format(format_id))
-        return ydl._select_formats(formats, selector)[0]
+ORIGINAL_YDL = yt_dlp.YoutubeDL
+AUDIO = {"format_id": "audio", "ext": "m4a", "vcodec": "none", "acodec": "aac"}
+VIDEO = {"format_id": "video", "ext": "mp4", "height": 720, "vcodec": "h264", "acodec": "none"}
+UNKNOWN = {"format_id": "progressive", "ext": "mp4", "height": 1080, "vcodec": "unknown", "acodec": "unknown"}
 
 
 class FormatSelectionTests(unittest.TestCase):
-    def test_unknown_progressive_does_not_discard_separate_audio(self):
-        self.assertEqual(select()["format_id"], "video+audio")
+    def test_separate_streams_are_selected_for_default_and_height(self):
+        formats = [{**f, "url": f"https://example.com/{f['format_id']}"} for f in (AUDIO, VIDEO, UNKNOWN)]
+        with ORIGINAL_YDL({"quiet": True}) as ydl:
+            for format_id in (None, "video:720"):
+                with self.subTest(format_id=format_id):
+                    selected = ydl._select_formats(formats, ydl.build_format_selector(extractor._resolve_video_format(format_id)))
+                    self.assertEqual(selected[0]["format_id"], "video+audio")
 
-    def test_requested_height_keeps_audio(self):
-        self.assertEqual(select("video:720")["format_id"], "video+audio")
+    def test_unknown_metadata_is_still_probed(self):
+        with patch.object(extractor, "probe_streams", return_value=[{"codec_type": "video"}]) as probe, \
+             patch.object(extractor, "_recover_video_audio", return_value=None):
+            with self.assertRaisesRegex(ValueError, "Instagram did not provide"):
+                extractor._prepare_video_audio("sample.mp4", {"acodec": "unknown"}, "https://instagram.com/reel/test/", Path("."), threading.Event())
+            probe.assert_called_once_with("sample.mp4")
 
-    def test_audio_available_but_missing_in_file_is_rejected(self):
-        result = subprocess.CompletedProcess([], 0, '{"streams": []}', "")
-        with patch.object(extractor.subprocess, "run", return_value=result):
-            with self.assertRaisesRegex(ValueError, "missing its audio"):
-                extractor._verify_video_audio("sample.mp4", {"formats": FORMATS})
-
-    def test_genuinely_silent_source_is_allowed(self):
-        with patch.object(extractor.subprocess, "run") as probe:
-            extractor._verify_video_audio("sample.mp4", {"acodec": "none"})
-            probe.assert_not_called()
+    def test_explicitly_silent_non_instagram_source_is_allowed(self):
+        with patch.object(extractor, "probe_streams", return_value=[{"codec_type": "video"}]):
+            self.assertEqual(extractor._prepare_video_audio(
+                "sample.mp4", {"acodec": "none"}, "https://example.com/sample.mp4", Path("."), threading.Event(),
+            ), "sample.mp4")
 
     def test_missing_ffprobe_is_actionable(self):
-        with patch.object(extractor.subprocess, "run", side_effect=FileNotFoundError):
+        with patch.object(video_audio.subprocess, "run", side_effect=FileNotFoundError):
             with self.assertRaisesRegex(ValueError, "needs ffprobe"):
-                extractor._verify_video_audio("sample.mp4", {"formats": FORMATS})
+                video_audio.probe_streams("sample.mp4")
+
+    def test_cancelled_conversion_does_not_launch_ffmpeg(self):
+        cancel = threading.Event()
+        cancel.set()
+        with patch.object(video_audio.subprocess, "Popen") as process:
+            with self.assertRaisesRegex(ValueError, "cancelled"):
+                video_audio.make_mobile_video("sample.mp4", None, cancel)
+            process.assert_not_called()
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg/ffprobe required")
-class MergedVideoTests(unittest.TestCase):
-    def test_actual_downloader_merges_audio_and_returns_final_file(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            video = root / "video.mp4"
-            audio = root / "audio.m4a"
-            subprocess.run([
-                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=64x64:rate=10",
-                "-t", "0.5", "-an", "-c:v", "mpeg4", str(video),
-            ], check=True)
-            subprocess.run([
-                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440",
-                "-t", "0.5", "-c:a", "aac", str(audio),
-            ], check=True)
-            info = {"id": "offline", "title": "Offline audio regression", "formats": [
-                {**FORMATS[0], "url": audio.as_uri()},
-                {**FORMATS[1], "url": video.as_uri()},
-                # Higher resolution with unknown codecs models Instagram's
-                # misleading progressive metadata; the actual file is silent.
-                {**FORMATS[2], "url": video.as_uri()},
-            ]}
-            original_ydl = yt_dlp.YoutubeDL
+class VideoAudioIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.fixtures = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.fixtures.name)
+        cls.video = cls.root / "video.mp4"
+        cls.audio = cls.root / "audio.m4a"
+        cls.combined = cls.root / "combined.mp4"
+        cls.opus = cls.root / "opus.mp4"
+        cls.ffmpeg(["-f", "lavfi", "-i", "color=size=64x64:rate=10", "-t", "0.5", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(cls.video)])
+        cls.ffmpeg(["-f", "lavfi", "-i", "sine=frequency=440", "-t", "0.5", "-c:a", "aac", str(cls.audio)])
+        cls.ffmpeg(["-i", str(cls.video), "-i", str(cls.audio), "-c", "copy", str(cls.combined)])
+        cls.ffmpeg(["-i", str(cls.video), "-f", "lavfi", "-i", "sine=frequency=440", "-t", "0.5", "-c:v", "copy", "-c:a", "libopus", str(cls.opus)])
 
-            class LocalMediaDownloader(original_ydl):
-                def __init__(self, params):
-                    super().__init__({**params, "enable_file_urls": True})
+    @classmethod
+    def tearDownClass(cls):
+        cls.fixtures.cleanup()
 
-                def extract_info(self, url, download=True):
-                    return self.process_ie_result(copy.deepcopy(info), download=download)
+    @staticmethod
+    def ffmpeg(args):
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *args], check=True, capture_output=True)
 
-            with patch.object(extractor, "DOWNLOAD_ROOT", root / "downloads"), \
-                 patch.object(extractor, "_base_options", return_value={"quiet": True, "noprogress": True}), \
-                 patch.object(extractor.yt_dlp, "YoutubeDL", LocalMediaDownloader):
-                output = extractor.download_video("https://www.instagram.com/reel/offline/")
-            result = subprocess.run([
-                "ffprobe", "-v", "error", "-show_entries", "stream=codec_type",
-                "-of", "json", output,
-            ], check=True, capture_output=True, text=True)
-            streams = json.loads(result.stdout)["streams"]
-            self.assertEqual({s["codec_type"] for s in streams}, {"video", "audio"})
-            self.assertTrue(Path(output).is_file())
+    def setUp(self):
+        self.job_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.job_dir.cleanup)
+        self.download_root = Path(self.job_dir.name) / "downloads"
+
+    def download(self, formats, format_id=None):
+        info = {"id": "offline", "title": "Offline audio regression", "formats": formats}
+
+        class LocalMediaDownloader(ORIGINAL_YDL):
+            def __init__(self, params):
+                super().__init__({**params, "enable_file_urls": True})
+
+            def extract_info(self, url, download=True):
+                return self.process_ie_result(copy.deepcopy(info), download=download)
+
+        with patch.object(extractor, "DOWNLOAD_ROOT", self.download_root), \
+             patch.object(extractor, "_base_options", return_value={"quiet": True, "noprogress": True}), \
+             patch.object(extractor.yt_dlp, "YoutubeDL", LocalMediaDownloader):
+            return extractor.download_video("https://www.instagram.com/reel/offline/", format_id)
+
+    def assert_audible_aac(self, path):
+        streams = video_audio.probe_streams(path)
+        self.assertIn("video", {stream["codec_type"] for stream in streams})
+        stream = video_audio.audio_stream(streams)
+        self.assertIsNotNone(stream)
+        self.assertTrue(video_audio.is_mobile_audio(path, stream))
+        # Decode samples to verify that the track actually carries sound.
+        result = subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0",
+            "-t", "0.4", "-ac", "1", "-f", "s16le", "-",
+        ], check=True, capture_output=True)
+        samples = array.array("h", result.stdout)
+        self.assertGreater(len(samples), 100)
+        self.assertGreater(max(abs(sample) for sample in samples), 100)
+
+    def test_explicit_video_and_audio_are_merged(self):
+        path = self.download([{**AUDIO, "url": self.audio.as_uri()}, {**VIDEO, "url": self.video.as_uri()}, {**UNKNOWN, "url": self.video.as_uri()}])
+        self.assert_audible_aac(path)
+
+    def test_unknown_video_only_recovers_separate_audio(self):
+        path = self.download([{**AUDIO, "url": self.audio.as_uri()}, {**UNKNOWN, "url": self.video.as_uri()}])
+        self.assert_audible_aac(path)
+
+    def test_explicit_format_id_recovers_discarded_audio(self):
+        path = self.download([{**AUDIO, "url": self.audio.as_uri()}, {**UNKNOWN, "url": self.video.as_uri()}], "progressive")
+        self.assert_audible_aac(path)
+
+    def test_unknown_alternative_with_sound_is_recovered(self):
+        path = self.download([{**UNKNOWN, "format_id": "alternative", "height": 720, "url": self.combined.as_uri()}, {**UNKNOWN, "url": self.video.as_uri()}])
+        self.assert_audible_aac(path)
+
+    def test_opus_is_converted_to_aac_lc(self):
+        path = self.download([{**UNKNOWN, "vcodec": "h264", "acodec": "opus", "url": self.opus.as_uri()}])
+        self.assert_audible_aac(path)
+        self.assertTrue(path.endswith(".audio-fixed.mp4"))
+
+    def test_compatible_aac_is_not_transcoded(self):
+        with patch.object(extractor, "make_mobile_video", side_effect=AssertionError("Unnecessary conversion")):
+            path = self.download([{**UNKNOWN, "url": self.combined.as_uri()}])
+        self.assert_audible_aac(path)
+
+    def test_silent_instagram_source_is_rejected_and_cleaned_up(self):
+        with self.assertRaisesRegex(ValueError, "Instagram did not provide a downloadable audio"):
+            self.download([{**UNKNOWN, "url": self.video.as_uri()}])
+        self.assertEqual(list(self.download_root.iterdir()), [])
+
+    def test_silent_unknown_alternatives_are_not_delivered(self):
+        with self.assertRaisesRegex(ValueError, "Instagram did not provide"):
+            self.download([{**UNKNOWN, "format_id": "alternative", "height": 720, "url": self.video.as_uri()}, {**UNKNOWN, "url": self.video.as_uri()}])
+        self.assertEqual(list(self.download_root.iterdir()), [])
 
 
 if __name__ == "__main__":
