@@ -21,10 +21,11 @@ import { apiClient, errorMessage } from "@/services/apiClient";
 import { useDownloadsStore } from "@/store/downloadStore";
 import { useConnectionStore } from "@/store/connectionStore";
 import { type } from "@/theme";
-import type { MediaFormatOption } from "@/types/media";
+import type { MediaPreview } from "@/types/media";
 import { formatBytes } from "@/utils/format";
 import { haptics } from "@/utils/haptics";
-import { isShareLink, validateUrl } from "@/utils/urlUtils";
+import { extractSharedUrl } from "@/utils/shareLinks";
+import { validateUrl } from "@/utils/urlUtils";
 import { useTheme } from "@/context/ThemeContext";
 
 const APP_ICON = require("../../../assets/images/icon.png");
@@ -39,57 +40,55 @@ export default function HomeRoute() {
 
   const [url, setUrl] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [formats, setFormats] = useState<MediaFormatOption[]>([]);
+  const [preview, setPreview] = useState<MediaPreview>();
   const [selectedFormat, setSelectedFormat] = useState<string | null>(null);
-  const [formatsLoading, setFormatsLoading] = useState(false);
-  const [formatsError, setFormatsError] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<{url: string; message: string}>();
 
+  const mediaUrl = extractSharedUrl(url);
   const validation = useMemo(
-    () => (url.trim() ? validateUrl(url) : null),
-    [url],
+    () => (mediaUrl ? validateUrl(mediaUrl) : null),
+    [mediaUrl],
   );
   const shareLink = Boolean(validation?.valid && validation.share);
-  const activeFormat = shareLink ? selectedFormat : null;
-  const bestVideoSize = formats.find(
-    (option) => option.kind === "video",
-  )?.filesize;
+  const currentPreview = shareLink && preview?.url === mediaUrl ? preview : undefined;
+  const formats = currentPreview?.formats ?? [];
+  const activeFormat = currentPreview ? selectedFormat : null;
+  const showAuto = formats.some((option) => /^video:\d+$/.test(option.id));
+  const formatsError = shareLink && previewError?.url === mediaUrl ? previewError.message : null;
+  const formatsLoading = shareLink && !currentPreview && !formatsError;
+  const videoOptions = formats.filter((option) => option.kind === "video");
+  const audioOptions = formats.filter((option) => option.kind === "audio");
+  const formatGroups = [
+    {
+      name: "Video",
+      options: showAuto
+        ? [{ id: null, label: "Auto", filesize: videoOptions[0]?.filesize }, ...videoOptions]
+        : videoOptions,
+    },
+    { name: "Audio", options: audioOptions },
+  ];
 
   useEffect(() => {
-    const trimmed = url.trim();
+    if (!shareLink) return;
     let cancelled = false;
-
     const timer = setTimeout(() => {
-      if (!trimmed || !isShareLink(trimmed)) {
-        setFormats([]);
-        setSelectedFormat(null);
-        setFormatsError(null);
-        setFormatsLoading(false);
-        return;
-      }
-
-      setFormatsLoading(true);
-      setFormatsError(null);
-
+      setPreviewError(undefined);
       void (async () => {
         try {
-          const result = await apiClient.post<{
-            formats?: MediaFormatOption[];
-          }>("/api/download/formats", { url: trimmed }, { timeoutMs: 60000 });
-          if (cancelled) return;
-          const options = Array.isArray(result.formats) ? result.formats : [];
-          setFormats(options);
-          setSelectedFormat((current) =>
-            current && options.some((entry) => entry.id === current)
-              ? current
-              : (options[0]?.id ?? null),
+          const result = await apiClient.post<MediaPreview>(
+            "/api/download/formats", { url: mediaUrl }, { timeoutMs: 90000 },
           );
+          if (cancelled) return;
+          if (!Array.isArray(result.formats) || result.url !== mediaUrl) {
+            throw new Error("The backend returned an invalid format list.");
+          }
+          setPreview(result);
+          setSelectedFormat(result.formats[0]?.id ?? null);
         } catch (error) {
           if (cancelled) return;
-          setFormats([]);
+          setPreview(undefined);
           setSelectedFormat(null);
-          setFormatsError(errorMessage(error));
-        } finally {
-          if (!cancelled) setFormatsLoading(false);
+          setPreviewError({ url: mediaUrl, message: errorMessage(error) });
         }
       })();
     }, 600);
@@ -98,7 +97,7 @@ export default function HomeRoute() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [url]);
+  }, [mediaUrl, shareLink]);
 
   const completed = useMemo(
     () =>
@@ -144,7 +143,7 @@ export default function HomeRoute() {
         return;
       }
       haptics.tap();
-      setUrl(text.trim());
+      setUrl(extractSharedUrl(text));
     } catch (error) {
       haptics.error();
       Alert.alert("Could not paste", errorMessage(error));
@@ -152,8 +151,8 @@ export default function HomeRoute() {
   };
 
   const startDownload = async () => {
-    const trimmed = url.trim();
-    const result = validateUrl(trimmed);
+    if (formatsLoading || submitting) return;
+    const result = validateUrl(mediaUrl);
     if (!result.valid) {
       haptics.error();
       Alert.alert("Check the link", result.message);
@@ -162,7 +161,7 @@ export default function HomeRoute() {
 
     setSubmitting(true);
     try {
-      await enqueue(trimmed, activeFormat);
+      await enqueue(mediaUrl, activeFormat, currentPreview);
       haptics.success();
       setUrl("");
       router.navigate("/queue" as Href);
@@ -460,7 +459,7 @@ export default function HomeRoute() {
             <TextInput
               value={url}
               onChangeText={setUrl}
-              placeholder="https://example.com/media/sample.mp4"
+              placeholder="Paste a share link or media URL"
               placeholderTextColor={themeColors.textDim}
               className="min-w-0 flex-1 py-2 text-[15px]"
               style={{ color: themeColors.text }}
@@ -513,9 +512,9 @@ export default function HomeRoute() {
             <Text className="text-xs font-semibold" style={{ color: themeColors.accent }}>
               {validation?.valid
                 ? validation.share
-                  ? `HTTPS Verified • ${validation.host} active`
-                  : `HTTPS Verified • Direct media stream active`
-                : "HTTPS Verified • Direct media stream active"}
+                  ? `Share link · ${validation.host}`
+                  : "Direct HTTPS link"
+                : validation?.message ?? "HTTPS links only"}
             </Text>
           </View>
 
@@ -523,7 +522,7 @@ export default function HomeRoute() {
             <View className="gap-1.5">
               <View className="flex-row items-center justify-between">
                 <Text className="text-xs font-semibold" style={{ color: themeColors.textMuted }}>
-                  Output format & fidelity
+                  Output format
                 </Text>
               </View>
 
@@ -560,67 +559,47 @@ export default function HomeRoute() {
                 </Text>
               ) : formats.length > 0 ? (
                 <View className="gap-1.5">
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerClassName="gap-2 pr-2"
-                  >
-                    <Pressable
-                      key="auto-best"
-                      accessibilityRole="button"
-                      accessibilityState={
-                        selectedFormat === null ? { selected: true } : {}
-                      }
-                      onPress={() => {
-                        haptics.tap();
-                        setSelectedFormat(null);
-                      }}
-                      className="items-center justify-center border px-3.5 py-2 active:opacity-70"
-                      style={{ backgroundColor: selectedFormat === null ? themeColors.primary : themeColors.surfaceAlt, borderColor: selectedFormat === null ? themeColors.primary : themeColors.border }}
+                  {formatGroups.map(({ name, options }) => options.length > 0 && (
+                    <ScrollView
+                      key={name}
+                      accessibilityLabel={name + " formats"}
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerClassName="gap-2 pr-2"
                     >
-                      <Text
-                        className="text-xs font-bold"
-                        style={{ color: selectedFormat === null ? themeColors.primaryText : themeColors.textMuted }}
-                      >
-                        Auto (Best)
-                        {bestVideoSize
-                          ? ` · ~${formatBytes(bestVideoSize)}`
-                          : ""}
-                      </Text>
-                    </Pressable>
-                    {formats.map((option) => {
-                      const active = option.id === selectedFormat;
-                      return (
-                        <Pressable
-                          key={option.id}
-                          accessibilityRole="button"
-                          accessibilityState={active ? { selected: true } : {}}
-                          onPress={() => {
-                            haptics.tap();
-                            setSelectedFormat(option.id);
-                          }}
-                          className="items-center justify-center border px-3.5 py-2 active:opacity-70"
-                          style={{ backgroundColor: active ? themeColors.primary : themeColors.surfaceAlt, borderColor: active ? themeColors.primary : themeColors.border }}
-                        >
-                          <Text
-                            className="text-xs font-bold"
-                            style={{ color: active ? themeColors.primaryText : themeColors.textMuted }}
+                      {options.map((option) => {
+                        const active = option.id === selectedFormat;
+                        return (
+                          <Pressable
+                            key={option.id ?? "auto"}
+                            accessibilityRole="button"
+                            accessibilityState={active ? { selected: true } : {}}
+                            onPress={() => {
+                              haptics.tap();
+                              setSelectedFormat(option.id);
+                            }}
+                            className="items-center justify-center border px-3.5 py-2 active:opacity-70"
+                            style={{ backgroundColor: active ? themeColors.primary : themeColors.surfaceAlt, borderColor: active ? themeColors.primary : themeColors.border }}
                           >
-                            {option.label}
-                            {option.filesize
-                              ? ` · ~${formatBytes(option.filesize)}`
-                              : ""}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </ScrollView>
+                            <Text
+                              className="text-xs font-bold"
+                              style={{ color: active ? themeColors.primaryText : themeColors.textMuted }}
+                            >
+                              {option.label}
+                              {option.filesize
+                                ? ` · ~${formatBytes(option.filesize)}`
+                                : ""}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
+                  ))}
                   <Text
                     className="text-[10px]"
                     style={{ color: themeColors.textDim }}
                   >
-                    Sizes are estimates; the exact total appears after the
-                    download.
+                    File sizes are estimates. Audio availability depends on the source.
                   </Text>
                 </View>
               ) : null}
@@ -628,10 +607,15 @@ export default function HomeRoute() {
           ) : null}
 
           <GradientButton
-            title="Download Resource"
+            title={
+              activeFormat?.startsWith("audio:") ? "Download MP3"
+              : activeFormat?.startsWith("video:silent:") ? "Download video without sound"
+              : shareLink ? "Download video" : "Download"
+            }
             icon="download-outline"
             onPress={() => void startDownload()}
             loading={submitting}
+            disabled={formatsLoading}
           />
           {submitting ? (
             <View className="-mt-1 gap-1">
@@ -655,7 +639,7 @@ export default function HomeRoute() {
               className="flex-1 text-xs leading-4"
               style={{ color: themeColors.textMuted }}
             >
-              Automatic clipboard detection enabled. Supports direct MP4, WebM, MKV, MP3, WAV, FLAC and self-hosted server files.
+              Paste a public video link, then choose video or MP3. Only save media you own or have permission to download.
             </Text>
           </View>
         </View>

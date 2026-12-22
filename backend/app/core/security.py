@@ -22,12 +22,10 @@ def is_audio_url(url: str) -> bool:
 def is_allowed(url: str) -> bool:
     try:
         parsed = urlparse(url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username:
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None or "\\" in url:
             return False
 
         host = parsed.hostname.lower().rstrip(".")
-        if host.startswith("www."):
-            host = host[4:]
 
         addresses = {
             item[4][0]

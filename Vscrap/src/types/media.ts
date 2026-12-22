@@ -47,6 +47,13 @@ export interface MediaFormatOption {
   filesize?: number | null;
 }
 
+export interface MediaPreview {
+  url: string;
+  fileStem?: string;
+  durationSeconds: number | null;
+  formats: MediaFormatOption[];
+}
+
 export function makeDownloadItem(overrides: {
   url: string;
   filename: string;

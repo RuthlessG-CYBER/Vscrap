@@ -11,7 +11,8 @@ from urllib.parse import urlparse
 
 import yt_dlp
 from app.core.config import BASE_DIR, DOWNLOAD_ROOT
-from app.core.security import ALLOWED_DOMAINS, is_allowed, is_audio_url
+from app.core.security import ALLOWED_DOMAINS
+from app.services.share_links import resolve_share_link
 from app.services.video_audio import audio_stream, is_mobile_audio, make_mobile_video, probe_streams
 
 ROOT = BASE_DIR
@@ -77,7 +78,7 @@ def _cookiefile_for(url: str) -> str | None:
             cookie_path = ROOT / cookie_path
         if not cookie_path.is_file():
             raise ValueError(
-                "The configured Instagram cookies file is missing. "
+                "The configured cookies file is missing. "
                 "Check YTDLP_COOKIES_FILE and the Render Secret Files filename."
             )
         return str(cookie_path)
@@ -116,6 +117,8 @@ def _base_options(url: str) -> dict:
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
+        "playlist_items": "1",
+        "js_runtimes": {"deno": {}, "node": {}},
         "restrictfilenames": True,
         "socket_timeout": 20,
     }
@@ -128,11 +131,22 @@ def _base_options(url: str) -> dict:
     return options
 
 
+def _single_item(info: dict) -> dict:
+    # Some single-post links (e.g. carousels) return a playlist even with
+    # noplaylist. Use the same first entry for the preview and the file.
+    while info and "entries" in info:
+        info = next(iter(info["entries"] or []), None)
+    if not info:
+        raise ValueError("This link did not provide a downloadable video or audio track.")
+    return info
+
+
 def get_info(url: str) -> dict:
+    url = resolve_share_link(url)
     options = _base_options(url)
     options["skip_download"] = True
     with _youtube_dl(options) as ydl:
-        return ydl.extract_info(url, download=False)
+        return _single_item(ydl.extract_info(url, download=False))
 
 
 def safe_title(value: str | None) -> str:
@@ -142,9 +156,13 @@ def safe_title(value: str | None) -> str:
 
 def app_formats(info: dict) -> list[dict]:
     by_height: dict[int, dict] = {}
-    for item in info.get("formats", []):
+    formats = [
+        item for item in info.get("formats") or [info]
+        if not item.get("has_drm") and item.get("ext") != "mhtml"
+    ]
+    for item in formats:
         height = item.get("height")
-        if not isinstance(height, int) or item.get("vcodec") in (None, "none"):
+        if not isinstance(height, int) or height <= 0 or item.get("vcodec") == "none":
             continue
         current = by_height.get(height)
         if current is None or (item.get("filesize") or item.get("filesize_approx") or 0) > (
@@ -153,16 +171,26 @@ def app_formats(info: dict) -> list[dict]:
             by_height[height] = item
 
     outputs = []
+    silent = all(item.get("acodec") == "none" for item in formats)
+    prefix = "video:silent:" if silent else "video:"
+    suffix = " · No sound" if silent else ""
+    if not by_height and any(
+        item.get("vcodec") != "none" and item.get("url") and item.get("ext") in {"mp4", "webm", "mov", "mkv"}
+        for item in formats
+    ):
+        outputs.append({"id": prefix + "best", "kind": "video", "label": "Video" + suffix, "ext": "mp4"})
     for height in sorted(by_height, reverse=True)[:6]:
         outputs.append({
-            "id": f"video:{height}",
+            "id": f"{prefix}{height}",
             "kind": "video",
-            "label": f"{height}p",
+            "label": f"{height}p{suffix}",
             "ext": "mp4",
             "height": height,
             "filesize": by_height[height].get("filesize") or by_height[height].get("filesize_approx"),
         })
-    if any(item.get("acodec") not in (None, "none") for item in info.get("formats", [])):
+    # Progressive MP4s often have no codec metadata until we inspect the file.
+    if any(item.get("acodec") != "none" and (item.get("acodec") or item.get("url"))
+           for item in formats):
         for bitrate in (320, 256, 128):
             outputs.append({
                 "id": f"audio:mp3:{bitrate}",
@@ -182,15 +210,17 @@ def _job_dir() -> Path:
 
 
 def _resolve_video_format(format_id: str | None) -> str:
-    if not format_id:
+    if format_id and format_id.startswith("video:silent:"):
+        format_id = format_id.replace("video:silent:", "video:", 1)
+    if not format_id or format_id == "video:best":
         # Instagram progressive streams can have unknown codec metadata. The
         # starred selector treats those as already containing audio and can
         # discard a separate audio stream. Prefer an explicit video/audio pair.
-        return "bestvideo+bestaudio/best"
-    match = re.fullmatch(r"video:(\d{3,4})", format_id)
+        return "bestvideo+bestaudio/best/bestvideo"
+    match = re.fullmatch(r"video:(\d{1,5})", format_id)
     if match:
         height = int(match.group(1))
-        return f"bestvideo[height<={height}]+bestaudio/best[height<={height}]/best"
+        return f"bestvideo[height<={height}]+bestaudio/best[height<={height}]/best/bestvideo[height<={height}]"
     if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", format_id):
         return f"{format_id}+bestaudio/{format_id}/best"
     raise ValueError("Invalid video format selection.")
@@ -252,7 +282,8 @@ def _recover_video_audio(url: str, info: dict, folder: Path, cancel_event, progr
     return None
 
 
-def _prepare_video_audio(path: str, info: dict, url: str, folder: Path, cancel_event, progress_callback=None) -> str:
+def _prepare_video_audio(path: str, info: dict, url: str, folder: Path, cancel_event,
+                         progress_callback=None, *, allow_silent=False) -> str:
     streams = probe_streams(path)
     if not any(stream.get("codec_type") == "video" for stream in streams):
         raise ValueError("The downloaded file does not contain a video track.")
@@ -262,9 +293,9 @@ def _prepare_video_audio(path: str, info: dict, url: str, folder: Path, cancel_e
         return path if is_mobile_audio(path, stream) else make_mobile_video(path, None, cancel_event)
 
     formats = info.get("formats") or [info]
-    # Preserve deliberately silent non-Instagram clips only when the source
-    # explicitly identifies all formats as silent. Unknown is never proof.
-    if not _is_instagram(url) and all(item.get("acodec") == "none" for item in formats):
+    # Instagram may withhold music. Only allow its explicitly silent formats
+    # when the caller selected a "No sound" option.
+    if (allow_silent or not _is_instagram(url)) and all(item.get("acodec") == "none" for item in formats):
         return path
     logger.warning("Downloaded video has no audio stream; checking source alternatives")
     recovered = _recover_video_audio(url, info, folder, cancel_event, progress_callback)
@@ -283,6 +314,8 @@ def download_video(url: str, format_id: str | None = None, progress_callback=Non
     cancel_event = cancel_event or threading.Event()
     _register_download(cancel_event)
     try:
+        _raise_if_cancelled(cancel_event)
+        url = resolve_share_link(url)
         options = _download_options(url, folder, cancel_event, progress_callback)
         completed_paths: list[str] = []
         options.update({
@@ -292,10 +325,13 @@ def download_video(url: str, format_id: str | None = None, progress_callback=Non
         })
         _raise_if_cancelled(cancel_event)
         with _youtube_dl(options) as ydl:
-            info = ydl.extract_info(url, download=True)
+            info = _single_item(ydl.extract_info(url, download=True))
             path = completed_paths[-1] if completed_paths else ydl.prepare_filename(info)
         path = _finish_path(folder, path, "mp4")
-        path = _prepare_video_audio(path, info, url, folder, cancel_event, progress_callback)
+        path = _prepare_video_audio(
+            path, info, url, folder, cancel_event, progress_callback,
+            allow_silent=(format_id or "").startswith("video:silent:"),
+        )
         _raise_if_cancelled(cancel_event)
         return path
     except BaseException:
@@ -314,9 +350,13 @@ def download_audio(url: str, format_id: str | None = None, progress_callback=Non
     if match:
         bitrate = str(min((64, 96, 128, 192, 256, 320), key=lambda item: abs(item - int(match.group(1)))))
     try:
+        _raise_if_cancelled(cancel_event)
+        url = resolve_share_link(url)
         options = _download_options(url, folder, cancel_event, progress_callback)
+        completed_paths: list[str] = []
         options.update({
             "format": "bestaudio/best",
+            "post_hooks": [completed_paths.append],
             "postprocessors": [{
                 "key": "FFmpegExtractAudio",
                 "preferredcodec": "mp3",
@@ -325,9 +365,14 @@ def download_audio(url: str, format_id: str | None = None, progress_callback=Non
         })
         _raise_if_cancelled(cancel_event)
         with _youtube_dl(options) as ydl:
-            info = ydl.extract_info(url, download=True)
-            output = Path(ydl.prepare_filename(info)).with_suffix(".mp3")
-        return _finish_path(folder, str(output), "mp3")
+            info = _single_item(ydl.extract_info(url, download=True))
+            output = completed_paths[-1] if completed_paths else ydl.prepare_filename(info)
+        path = _finish_path(folder, output, "mp3")
+        stream = audio_stream(probe_streams(path))
+        if not stream or stream.get("codec_name") != "mp3":
+            raise ValueError("The source did not provide usable audio for MP3 conversion.")
+        _raise_if_cancelled(cancel_event)
+        return path
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise

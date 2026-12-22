@@ -12,13 +12,24 @@ from app.core.security import is_audio_url
 
 def extractor_error(exc: Exception) -> str:
     message = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", str(exc)).strip()
+    lower = message.lower()
+    if "http error 429" in lower or "too many requests" in lower:
+        return "The source is rate-limiting this backend. Wait before trying again."
+    if "http error 403" in lower or "sign in to confirm" in lower:
+        return (
+            "The source refused access from this backend. Check that the original post "
+            "is public. The platform may also restrict access from this server."
+        )
+    if "requested format is not available" in lower:
+        return "This format is no longer available. Paste the link again and choose another format."
+    if "unable to obtain file audio codec" in lower:
+        return "No usable audio track was found. The source may only provide silent video."
     if "[Instagram]" in message and "HTTP Error 400" in message:
         return (
-            "Instagram rejected the extraction request (HTTP 400). Refresh the "
-            "logged-in cookies.txt from the same browser and network; Instagram "
-            "may also be blocking this connection."
+            "Instagram rejected the request (HTTP 400). Try the original public reel URL. "
+            "Instagram may be restricting access from this backend."
         )
-    return message
+    return re.sub(r"https?://\S+", "[link]", message)
 
 
 def media_info(url: str, format_id: str | None = None) -> dict:

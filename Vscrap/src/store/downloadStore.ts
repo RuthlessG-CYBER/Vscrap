@@ -11,6 +11,7 @@ import {
   type DownloadItem,
   type DownloadStatus,
   type MediaKind,
+  type MediaPreview,
 } from '@/types/media';
 import { mediaKindFromExtension } from '@/utils/urlUtils';
 import { haptics } from '@/utils/haptics';
@@ -260,7 +261,7 @@ function errorMessage(error: unknown): string {
 
 export const useDownloadsStore = createStore<{
   items: DownloadItem[];
-  enqueue: (url: string, format?: string | null) => Promise<void>;
+  enqueue: (url: string, format?: string | null, preview?: MediaPreview) => Promise<void>;
   pause: (id: string) => void;
   resume: (id: string) => void;
   cancel: (id: string) => void;
@@ -274,7 +275,7 @@ export const useDownloadsStore = createStore<{
   loadDemoSamples: () => void;
 }>({
   items: [],
-  enqueue: async (url: string, format?: string | null) => {
+  enqueue: async (url, format, preview) => {
     haptics.tap();
 
     // Resolve quality preference when no explicit format is given.
@@ -308,8 +309,8 @@ export const useDownloadsStore = createStore<{
       // setting is stored and honored by the backend stream layer.
     }
 
-    // 1. Ask the backend to validate + describe the media (SSRF-safe, no
-    //    client contact with the target host).
+    // Reuse the validated preview for this link. The job still validates the
+    // URL and resolves fresh streams. Direct links and older servers use /info.
     let info: {
       contentType: string;
       contentLength: number | null;
@@ -318,18 +319,21 @@ export const useDownloadsStore = createStore<{
       filename: string;
       durationSeconds: number | null;
     };
-    try {
-      info = await apiClient.post<{
-        contentType: string;
-        contentLength: number | null;
-        sizeEstimated?: boolean;
-        mediaType: MediaKind;
-        filename: string;
-        durationSeconds: number | null;
-      }>('/api/download/info', { url, format: resolvedFormat ?? null }, { timeoutMs: 45000 });
-    } catch (error) {
-      haptics.error();
-      throw error;
+    if (preview?.url === url && preview.fileStem && preview.formats.length) {
+      const audio = resolvedFormat?.startsWith('audio:mp3:');
+      const selected = preview.formats.find((option) => option.id === resolvedFormat);
+      info = {
+        contentType: audio ? 'audio/mpeg' : 'video/mp4',
+        contentLength: selected?.filesize ?? null,
+        sizeEstimated: true,
+        mediaType: audio ? 'audio' : 'video',
+        filename: preview.fileStem + (audio ? '.mp3' : '.mp4'),
+        durationSeconds: preview.durationSeconds,
+      };
+    } else {
+      info = await apiClient.post<typeof info>(
+        '/api/download/info', { url, format: resolvedFormat ?? null }, { timeoutMs: 90000 }
+      );
     }
 
     const mediaKind =

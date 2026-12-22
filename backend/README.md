@@ -40,8 +40,41 @@ pip install --pre -r requirements.txt
 uvicorn main:app --host 0.0.0.0 --port 3000
 ```
 
-Install ffmpeg in the local environment for merging video and MP3 conversion.
-The Docker image installs it automatically.
+Install ffmpeg (including ffprobe) for merging, conversion and output checks.
+Use Node.js 24 on the backend host for YouTube. The Dockerfile includes both.
+The [yt-dlp runtime guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS) explains
+the JavaScript runtime and EJS dependency. The pinned yt-dlp package installs
+EJS through its default extras and includes curl-cffi for supported extractors.
+
+## Check a share link
+
+Use the original public post, reel, Short or video URL. The app also accepts a
+caption containing a single URL. The API takes the URL alone. Facebook
+`/share/`, `fb.watch` and Instagram `/share/` links are resolved without session
+cookies. The resolver checks up to four redirects or canonical links within
+the same platform. If a short link requires sign-in, try the full public post URL.
+For a multi-video post the backend requests the first entry only.
+
+With the server running locally, set `MEDIA_URL` to a public video you have
+permission to save, then run
+
+```bash
+curl -sS http://localhost:3000/api/download/formats \
+  -H 'Content-Type: application/json' \
+  -d "{\"url\":\"$MEDIA_URL\"}"
+```
+
+A successful response lists the available format IDs. Use an ID from that
+response in `/api/download/jobs`. The app reuses the preview title and duration
+to avoid an extra metadata request. Jobs resolve fresh media URLs. The backend
+verifies each MP3 with ffprobe. If a source omits codec metadata, an MP3 option
+may appear before the backend can verify that a usable audio track exists.
+
+A healthy server can still receive a refusal from a platform. Check the same
+link from the deployed backend. A private post, rate limit, unavailable
+soundtrack or hosting-network restriction can prevent a download. Keep session
+files private. Anyone who can call this API can request downloads using its
+configured session, so keep session-enabled deployments access-controlled.
 
 ## Routes
 
@@ -105,10 +138,11 @@ already compatible AAC-LC files avoid another conversion. Conversion has a
 10-minute timeout and stops when a download is cancelled. The completed file
 is probed again before the job can be marked successful.
 
-If Instagram supplies no usable audio, the job reports that clearly instead of
-delivering another silent file. Deliberately silent non-Instagram sources whose
-formats are explicitly marked as having no audio remain supported. There is
-no way to recreate music that Instagram does not expose to the downloader.
+If all available streams are explicitly silent, the app marks the video
+**No sound** and omits MP3 options. Instagram requires a labeled selection
+such as `video:silent:720` to deliver a silent file. Ordinary Instagram video
+requests fail if no usable audio can be recovered. The backend cannot recreate
+a soundtrack the platform does not provide.
 
 Run the offline regression suite from `backend/` with the virtual environment
 activated:
@@ -122,10 +156,10 @@ ffmpeg/ffprobe. They check split-stream recovery, unknown metadata, codec
 conversion, decoded audio samples, and cleanup after failed downloads. Tests
 do not contact Instagram or use platform cookies.
 
-Commit and push the backend changes, then redeploy the latest commit on Render.
-Existing silent files must be downloaded again. No APK rebuild is needed for
-this backend change. Synthetic tests do not establish that a particular reel's
-audio is available; testing that requires its URL or the downloaded media file.
+Redeploy the Docker image and rebuild the app to pick up the new share-link
+defaults. Older APKs can add the relevant domains under **Allowed Domains**.
+The tests use local fixtures and cannot establish whether a specific public
+post includes audio.
 
 ## API error messages
 
@@ -142,7 +176,7 @@ The backend uses yt-dlp's nightly channel for current extractor fixes. With the
 backend virtual environment activated:
 
 ```bash
-python -m pip install --upgrade --pre "yt-dlp[default]"
+python -m pip install --upgrade --pre "yt-dlp[default,curl-cffi]"
 python -m yt_dlp --version
 python -m unittest discover -s tests -v
 ```

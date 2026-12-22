@@ -63,6 +63,7 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
+    "test:links": "tsc --ignoreConfig --target es2022 --module commonjs --outDir node_modules/.cache/share-tests src/utils/shareLinks.ts && node tests/shareLinks.test.mjs",
     "lint": "expo lint"
   },
   "private": true

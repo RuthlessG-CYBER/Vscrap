@@ -1,4 +1,7 @@
+FROM node:24-bookworm-slim AS node
 FROM python:3.12-slim
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -8,6 +11,7 @@ WORKDIR /app
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
+    && node --version \
     && useradd --create-home --uid 10001 app \
     && mkdir -p /app/downloads \
     && chown -R app:app /app

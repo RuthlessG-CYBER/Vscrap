@@ -1,7 +1,9 @@
 # VScrap — Uptodown Submission Audit & Fix Log
 
 > [!IMPORTANT]
-> Audit & Remediations Complete. **All 8 items (3 Critical / 2 Major / 3 Minor)** have been addressed and verified in code. Manual steps for submission console (uploading screenshots, creating live GitHub repo) are documented below.
+> This audit covers an earlier build. The current app recognizes social share links by default, so the host restrictions described below no longer apply. Review distribution requirements before submitting a new build.
+>
+> Historical result. **All 8 items (3 Critical / 2 Major / 3 Minor)** have been addressed and verified in code. Manual steps for submission console (uploading screenshots, creating live GitHub repo) are documented below.
 
 ---
 

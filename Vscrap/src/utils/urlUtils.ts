@@ -1,3 +1,4 @@
+import { supportsShareUrl } from './shareLinks';
 import { useSettingsStore } from '@/store/settingsStore';
 
 export type MediaKind = 'image' | 'video' | 'audio' | 'file';
@@ -39,45 +40,13 @@ export function hostnameOf(url: string | null | undefined): string | null {
   }
 }
 
-/**
- * Hosts whose share links the backend can resolve server-side.
- *
- * NOTE: Only include platforms that explicitly permit third-party downloading
- * of content in their Terms of Service (e.g., user's own self-hosted media
- * servers). Major social/streaming platforms (YouTube, Instagram, Facebook,
- * TikTok, etc.) prohibit bulk downloading via their ToS — removing them here
- * keeps the app compliant with app-store distribution policies.
- *
- * Users can also add their personal domains (Nextcloud, NAS, etc.) in Settings.
- */
-const SHARE_HOSTS: RegExp[] = [
-  // Add your self-hosted or ToS-compliant sources here, e.g.:
-  // /^media\.yourserver\.com$/i,
-];
-
 export function isShareLink(url: string): boolean {
-  try {
-    const { hostname } = new URL(url.trim());
-    const lower = hostname.toLowerCase();
-
-    // Check pre-configured compliant hosts
-    if (SHARE_HOSTS.some((pattern) => pattern.test(lower))) {
-      return true;
-    }
-
-    // Check user-whitelisted self-hosted domains
-    const allowed = useSettingsStore.getState().allowedHosts || [];
-    return allowed.some(
-      (host) => lower === host.toLowerCase() || lower.endsWith('.' + host.toLowerCase())
-    );
-  } catch {
-    return false;
-  }
+  return supportsShareUrl(url, useSettingsStore.getState().allowedHosts);
 }
 
 /**
  * Validate a user-supplied media link before sending it to the backend.
- * Direct HTTPS URLs and supported self-hosted share links are accepted.
+ * Direct HTTPS URLs and supported share links are accepted.
  * Returns host + extension hints the UI can display without any network request.
  */
 export function validateUrl(url: string): {
@@ -92,6 +61,10 @@ export function validateUrl(url: string): {
     return { valid: false, message: 'Please paste a media link.' };
   }
 
+  if (/\s/.test(trimmed)) {
+    return { valid: false, message: 'Paste one media link at a time.' };
+  }
+
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -99,6 +72,9 @@ export function validateUrl(url: string): {
     return { valid: false, message: 'That is not a valid URL.' };
   }
 
+  if (parsed.username || parsed.password) {
+    return { valid: false, message: 'Remove the account details from the URL.' };
+  }
   if (parsed.protocol !== 'https:') {
     return {
       valid: false,
@@ -106,7 +82,7 @@ export function validateUrl(url: string): {
     };
   }
 
-  // Supported self-hosted share links are resolved server-side.
+  // Supported share links are resolved server-side.
   if (isShareLink(trimmed)) {
     return {
       valid: true,

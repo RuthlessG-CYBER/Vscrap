@@ -1,6 +1,9 @@
 """Exercise real ASGI responses without a server or extra HTTP-client dependency."""
+import asyncio
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -22,7 +25,7 @@ class ApiErrorTests(unittest.IsolatedAsyncioTestCase):
             messages.append(message)
 
         scope = {
-            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1",
             "method": method, "scheme": "https", "path": path, "raw_path": path.encode(),
             "root_path": "", "query_string": b"", "headers": [(b"content-type", b"application/json")],
             "client": ("127.0.0.1", 10000), "server": ("testserver", 443),
@@ -31,7 +34,41 @@ class ApiErrorTests(unittest.IsolatedAsyncioTestCase):
         status = next(m["status"] for m in messages if m["type"] == "http.response.start")
         headers = dict(next(m["headers"] for m in messages if m["type"] == "http.response.start"))
         data = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
-        return status, json.loads(data) if data else None, headers
+        if data and b"application/json" in headers.get(b"content-type", b""):
+            return status, json.loads(data), headers
+        return status, data or None, headers
+
+    async def test_share_preview_audio_job_and_file_cleanup(self):
+        url = "https://youtu.be/example"
+        metadata = {"title": "Sample/test", "formats": [
+            {"height": 720, "url": "https://cdn.example/test.mp4"},
+        ]}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("app.api.routes.is_allowed", return_value=True), \
+             patch("app.api.routes.extractor.get_info", return_value=metadata), \
+             patch("app.api.routes.extractor.download_audio") as download:
+            path = Path(tmp) / "job" / "test.mp3"
+            path.parent.mkdir()
+            path.write_bytes(b"audio content")
+            download.return_value = str(path)
+            status, preview, _ = await self.request("/api/download/formats", {"url": url})
+            self.assertEqual(status, 200)
+            self.assertEqual(preview["fileStem"], "Sample-test")
+            self.assertNotIn("cdn.example", json.dumps(preview))
+            audio = next(item["id"] for item in preview["formats"] if item["kind"] == "audio")
+            status, job, _ = await self.request("/api/download/jobs", {"url": url, "format": audio})
+            self.assertEqual(status, 200)
+            job_path = "/api/download/jobs/" + job["jobId"]
+            for _ in range(100):
+                _, state, _ = await self.request(job_path, method="GET")
+                if state["status"] in {"completed", "failed"}:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(state["status"], "completed")
+            self.assertEqual(download.call_args.args[:2], (url, audio))
+            status, data, headers = await self.request(job_path + "/file", method="GET")
+            self.assertEqual((status, data, headers[b"content-type"]), (200, b"audio content", b"audio/mpeg"))
+            self.assertFalse(path.parent.exists())
 
     async def test_instagram_extraction_failure_is_visible_to_existing_apk(self):
         with patch("app.api.routes.is_allowed", return_value=True), \

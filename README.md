@@ -20,10 +20,15 @@ Only download media you own or have permission to save.
 - **Showcase website:** responsive landing page, interactive sample app preview,
   feature highlights, FAQs, and Android APK downloads.
 
-The backend uses `yt-dlp` and ffmpeg to prepare media. Source availability and
-formats vary. The mobile app validates direct HTTPS links and uses an allowed
-host list for share links; backend support for a platform does not automatically
-make its share links available in the mobile app.
+The app accepts public HTTPS share links from YouTube (including youtu.be),
+Instagram, Facebook (including fb.watch), TikTok, X and Twitter. Paste one link
+or a caption containing one link. Choose a video resolution or MP3 bitrate.
+If the source only offers silent video, the app labels it **No sound**.
+Availability depends on the post and the backend's network.
+
+Redeploy the backend and rebuild the mobile app for these defaults. On an older
+APK, add each domain you need under **Settings → Allowed Domains** and set the
+updated **Backend URL**. See the [backend setup and link checks](backend/README.md).
 
 ## Project layout
 
@@ -66,8 +71,7 @@ uses sample media rather than making requests to the backend.
 
 ### Backend
 
-Use Python 3.12 (the Docker image's version) and install ffmpeg on your system
-for video merging and audio conversion. From the repository root:
+Use Python 3.12, Node.js 24 and ffmpeg with ffprobe. From the repository root, run
 
 ```bash
 cd backend
@@ -191,7 +195,7 @@ compatibility routes and implementation details.
 
 The existing [Render blueprint](backend/render.yaml) builds
 [`backend/Dockerfile`](backend/Dockerfile), which installs Python dependencies
-and ffmpeg and runs Uvicorn. Import the repository as a Render Blueprint and
+alongside Node.js 24 and ffmpeg, then runs Uvicorn. Import the repository as a Render Blueprint and
 select `backend/render.yaml` when prompted for its location. The health check
 uses `/health`.
 

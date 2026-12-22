@@ -13,8 +13,8 @@ from app.services.media import download_response, extractor_error, media_info
 router = APIRouter()
 
 
-def _validate_url(url: str) -> None:
-    if not is_allowed(url):
+async def _validate_url(url: str) -> None:
+    if not await asyncio.to_thread(is_allowed, url):
         raise HTTPException(400, "Unsupported or unrecognized link.")
 
 
@@ -26,7 +26,7 @@ async def health():
 
 @router.post("/info")
 async def legacy_info(body: UrlRequest):
-    _validate_url(body.url)
+    await _validate_url(body.url)
     try:
         data = await asyncio.to_thread(extractor.get_info, body.url)
         return {
@@ -56,7 +56,7 @@ async def legacy_info(body: UrlRequest):
 
 @router.post("/api/download/info")
 async def app_info(body: MediaRequest):
-    _validate_url(body.url)
+    await _validate_url(body.url)
     try:
         return await asyncio.to_thread(media_info, body.url, body.format)
     except HTTPException:
@@ -67,7 +67,7 @@ async def app_info(body: MediaRequest):
 
 @router.post("/api/download/jobs")
 async def create_download_job(body: MediaRequest):
-    _validate_url(body.url)
+    await _validate_url(body.url)
     job_id = download_jobs.create(body.url, body.format)
     return {"jobId": job_id, "status": "queued"}
 
@@ -114,13 +114,14 @@ async def cancel_download_job(job_id: str):
 
 @router.post("/api/download/formats")
 async def formats(body: UrlRequest):
-    _validate_url(body.url)
+    await _validate_url(body.url)
     try:
         data = await asyncio.to_thread(extractor.get_info, body.url)
         return {
             "url": body.url,
             "source": data.get("extractor_key") or data.get("extractor"),
             "title": data.get("title"),
+            "fileStem": extractor.safe_title(data.get("title")),
             "durationSeconds": data.get("duration"),
             "thumbnail": data.get("thumbnail"),
             "formats": extractor.app_formats(data),
@@ -131,7 +132,7 @@ async def formats(body: UrlRequest):
 
 @router.post("/download/video")
 async def download_video(body: VideoDownloadRequest):
-    _validate_url(body.url)
+    await _validate_url(body.url)
     try:
         path = await asyncio.to_thread(extractor.download_video, body.url, body.format_id)
         return download_response(path, "video")
@@ -143,7 +144,7 @@ async def download_video(body: VideoDownloadRequest):
 
 @router.post("/download/audio")
 async def download_audio(body: UrlRequest):
-    _validate_url(body.url)
+    await _validate_url(body.url)
     try:
         path = await asyncio.to_thread(extractor.download_audio, body.url)
         return download_response(path, "audio")
@@ -155,7 +156,7 @@ async def download_audio(body: UrlRequest):
 
 @router.get("/api/download/stream")
 async def stream(url: str, format: str | None = None):
-    _validate_url(url)
+    await _validate_url(url)
     try:
         if (format and format.startswith("audio:mp3:")) or is_audio_url(url):
             path = await asyncio.to_thread(extractor.download_audio, url, format)

@@ -95,7 +95,27 @@ class VideoAudioIntegrationTests(unittest.TestCase):
         with patch.object(extractor, "DOWNLOAD_ROOT", self.download_root), \
              patch.object(extractor, "_base_options", return_value={"quiet": True, "noprogress": True}), \
              patch.object(extractor.yt_dlp, "YoutubeDL", LocalMediaDownloader):
-            return extractor.download_video("https://www.instagram.com/reel/offline/", format_id)
+            download = extractor.download_audio if (format_id or "").startswith("audio:") else extractor.download_video
+            return download("https://www.instagram.com/reel/offline/", format_id)
+
+    def test_mp3_from_combined_or_separate_track(self):
+        for source in (
+            {"url": self.combined.as_uri(), "ext": "mp4", "height": 720},
+            {**AUDIO, "url": self.audio.as_uri()},
+        ):
+            with self.subTest(source=source):
+                path = self.download([source], "audio:mp3:128")
+                self.assertTrue(path.endswith(".mp3"))
+                streams = video_audio.probe_streams(path)
+                self.assertEqual([item["codec_name"] for item in streams], ["mp3"])
+                self.assert_audible(path)
+
+    def test_explicit_silent_selection_is_required_on_instagram(self):
+        formats = [{**VIDEO, "url": self.video.as_uri()}]
+        with self.assertRaisesRegex(ValueError, "Instagram did not provide"):
+            self.download(formats)
+        path = self.download(formats, "video:silent:720")
+        self.assertEqual([s["codec_type"] for s in video_audio.probe_streams(path)], ["video"])
 
     def assert_audible_aac(self, path):
         streams = video_audio.probe_streams(path)
@@ -103,6 +123,9 @@ class VideoAudioIntegrationTests(unittest.TestCase):
         stream = video_audio.audio_stream(streams)
         self.assertIsNotNone(stream)
         self.assertTrue(video_audio.is_mobile_audio(path, stream))
+        self.assert_audible(path)
+
+    def assert_audible(self, path):
         # Decode samples to verify that the track actually carries sound.
         result = subprocess.run([
             "ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0",
