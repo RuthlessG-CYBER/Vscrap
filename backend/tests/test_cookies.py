@@ -2,14 +2,18 @@
 import os
 import stat
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+from yt_dlp.utils import DownloadError
 
 from app.services import extractor
 
 
 SOCIAL_URL = "https://www.instagram.com/reel/example/"
+JSON_ERROR = "ERROR: [Instagram] example: Failed to parse JSON (caused by JSONDecodeError('Expecting value in <!DOCTYPE'))"
 COOKIE_TEXT = (
     "# Netscape HTTP Cookie File\n"
     ".instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\tfake-test-value\n"
@@ -52,6 +56,53 @@ class CookieConfigurationTests(unittest.TestCase):
         secret = self.root / "cookies.txt"
         secret.write_text(COOKIE_TEXT)
         self.assertEqual(extractor._cookiefile_for(SOCIAL_URL), str(secret))
+
+    def test_instagram_non_json_session_retries_with_fresh_public_client(self):
+        secret = self.root / "cookies.txt"
+        secret.write_text(COOKIE_TEXT)
+        calls = []
+
+        def extract(ydl, url, download):
+            calls.append((url, download, ydl.params.get("cookiefile"), ydl.params["http_headers"]["User-Agent"]))
+            if len(calls) == 1:
+                raise DownloadError(JSON_ERROR)
+            return {"id": "public"}
+
+        with patch.dict(os.environ, {"YTDLP_USER_AGENT": "test-session-agent"}), \
+             patch.object(extractor.yt_dlp.YoutubeDL, "extract_info", extract):
+            self.assertEqual(extractor.get_info(SOCIAL_URL), {"id": "public"})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][3], "test-session-agent")
+        self.assertFalse(Path(calls[0][2]).exists())
+        self.assertEqual(calls[1][:3], (SOCIAL_URL, False, None))
+        self.assertNotEqual(calls[1][3], "test-session-agent")
+        self.assertEqual(secret.read_text(), COOKIE_TEXT)
+
+    def test_retry_is_bounded_and_only_for_instagram_session_json_failures(self):
+        for url, options, message, attempts in (
+            (SOCIAL_URL, {}, JSON_ERROR, 1),
+            (SOCIAL_URL, {"cookiefile": "test"}, JSON_ERROR, 2),
+            (SOCIAL_URL, {"cookiefile": "test"}, "[Instagram] HTTP Error 429", 1),
+            ("https://youtu.be/test", {"cookiefile": "test"}, JSON_ERROR, 1),
+        ):
+            with self.subTest(url=url, message=message), patch.object(extractor, "_youtube_dl") as client:
+                client.return_value.__enter__.return_value.extract_info.side_effect = DownloadError(message)
+                with self.assertRaises(DownloadError):
+                    extractor._extract_item(url, options, download=True)
+                self.assertEqual(client.call_count, attempts)
+
+    def test_cancelled_download_does_not_retry(self):
+        event = threading.Event()
+
+        def cancel(*args, **kwargs):
+            event.set()
+            raise DownloadError(JSON_ERROR)
+
+        with patch.object(extractor, "_youtube_dl") as client:
+            client.return_value.__enter__.return_value.extract_info.side_effect = cancel
+            with self.assertRaisesRegex(DownloadError, "cancelled"):
+                extractor._extract_item(SOCIAL_URL, {"cookiefile": "test"}, download=True, cancel_event=event)
+            client.assert_called_once()
 
     def test_session_cookie_file_is_not_used_for_unrelated_direct_url(self):
         with patch.dict(os.environ, {"YTDLP_COOKIES_FILE": "/missing-private-secret.txt"}):

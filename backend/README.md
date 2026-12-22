@@ -76,6 +76,13 @@ soundtrack or hosting-network restriction can prevent a download. Keep session
 files private. Anyone who can call this API can request downloads using its
 configured session, so keep session-enabled deployments access-controlled.
 
+If Instagram returns HTML instead of JSON during extraction with a cookie
+file, VScrap retries once with a fresh public client, without the saved
+cookies or custom User-Agent. This applies to previews, video and MP3 jobs.
+If the public request also returns no media, check the link in a signed-out
+browser. A successful browser check does not guarantee availability from the
+server's network. The backend never changes the original cookie file.
+
 ## Routes
 
 The app keeps using these routes:

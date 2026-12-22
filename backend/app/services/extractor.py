@@ -141,12 +141,45 @@ def _single_item(info: dict) -> dict:
     return info
 
 
+def instagram_json_error(message: str) -> bool:
+    lower = message.lower()
+    return "[instagram]" in lower and ("failed to parse json" in lower or "jsondecodeerror" in lower)
+
+
+def _extract_item(url: str, options: dict, *, download: bool, cancel_event=None) -> tuple[dict, str | None]:
+    """Use the same session handling for previews and both download types."""
+    completed: list[str] = []
+    if download:
+        options = {**options, "post_hooks": [completed.append]}
+
+    def run(params: dict):
+        if cancel_event is not None:
+            _raise_if_cancelled(cancel_event)
+        with _youtube_dl(params) as ydl:
+            info = _single_item(ydl.extract_info(url, download=download))
+            if not download:
+                return info, None
+            return info, completed[-1] if completed else ydl.prepare_filename(info)
+
+    try:
+        return run(options)
+    except yt_dlp.utils.DownloadError as exc:
+        # Instagram's signed-in endpoint sometimes returns an HTML page with
+        # HTTP 200. yt-dlp then stops before trying the public post.
+        if (completed or not _is_instagram(url) or not options.get("cookiefile")
+                or not instagram_json_error(str(exc))):
+            raise
+    logger.info("Instagram session returned invalid JSON. Retrying the public post once.")
+    public_options = {k: v for k, v in options.items() if k not in {"cookiefile", "http_headers"}}
+    return run(public_options)
+
+
 def get_info(url: str) -> dict:
     url = resolve_share_link(url)
     options = _base_options(url)
     options["skip_download"] = True
-    with _youtube_dl(options) as ydl:
-        return _single_item(ydl.extract_info(url, download=False))
+    info, _ = _extract_item(url, options, download=False)
+    return info
 
 
 def safe_title(value: str | None) -> str:
@@ -317,16 +350,11 @@ def download_video(url: str, format_id: str | None = None, progress_callback=Non
         _raise_if_cancelled(cancel_event)
         url = resolve_share_link(url)
         options = _download_options(url, folder, cancel_event, progress_callback)
-        completed_paths: list[str] = []
         options.update({
             "format": _resolve_video_format(format_id),
             "merge_output_format": "mp4",
-            "post_hooks": [completed_paths.append],
         })
-        _raise_if_cancelled(cancel_event)
-        with _youtube_dl(options) as ydl:
-            info = _single_item(ydl.extract_info(url, download=True))
-            path = completed_paths[-1] if completed_paths else ydl.prepare_filename(info)
+        info, path = _extract_item(url, options, download=True, cancel_event=cancel_event)
         path = _finish_path(folder, path, "mp4")
         path = _prepare_video_audio(
             path, info, url, folder, cancel_event, progress_callback,
@@ -353,20 +381,15 @@ def download_audio(url: str, format_id: str | None = None, progress_callback=Non
         _raise_if_cancelled(cancel_event)
         url = resolve_share_link(url)
         options = _download_options(url, folder, cancel_event, progress_callback)
-        completed_paths: list[str] = []
         options.update({
             "format": "bestaudio/best",
-            "post_hooks": [completed_paths.append],
             "postprocessors": [{
                 "key": "FFmpegExtractAudio",
                 "preferredcodec": "mp3",
                 "preferredquality": bitrate,
             }],
         })
-        _raise_if_cancelled(cancel_event)
-        with _youtube_dl(options) as ydl:
-            info = _single_item(ydl.extract_info(url, download=True))
-            output = completed_paths[-1] if completed_paths else ydl.prepare_filename(info)
+        _, output = _extract_item(url, options, download=True, cancel_event=cancel_event)
         path = _finish_path(folder, output, "mp3")
         stream = audio_stream(probe_streams(path))
         if not stream or stream.get("codec_name") != "mp3":

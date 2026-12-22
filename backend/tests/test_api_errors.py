@@ -78,6 +78,19 @@ class ApiErrorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["error"], "Could not read this link: Instagram rejected this session")
         self.assertEqual(data["error"], data["detail"])
 
+    async def test_instagram_html_or_empty_response_has_no_extractor_diagnostics(self):
+        for reason in ("Failed to parse JSON (caused by JSONDecodeError('<!DOCTYPE'))",
+                       "Instagram sent an empty media response."):
+            failure = ValueError(f"ERROR: [Instagram] example: {reason} please report this issue using yt-dlp -U")
+            with self.subTest(reason=reason), patch("app.api.routes.is_allowed", return_value=True), \
+                    patch("app.api.routes.extractor.get_info", side_effect=failure):
+                status, data, _ = await self.request("/api/download/formats", {"url": "https://instagram.com/reel/example/"})
+                self.assertEqual(status, 422)
+                self.assertIn("Instagram", data["error"])
+                self.assertNotIn("yt-dlp", data["error"])
+                self.assertNotIn("DOCTYPE", data["error"])
+                self.assertEqual(data["error"], data["detail"])
+
     async def test_info_extraction_failure_keeps_detail_and_error(self):
         with patch("app.api.routes.is_allowed", return_value=True), \
              patch("app.api.routes.media_info", side_effect=ValueError("The configured cookies file is missing")):

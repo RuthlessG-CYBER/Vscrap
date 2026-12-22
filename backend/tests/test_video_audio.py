@@ -82,21 +82,38 @@ class VideoAudioIntegrationTests(unittest.TestCase):
         self.addCleanup(self.job_dir.cleanup)
         self.download_root = Path(self.job_dir.name) / "downloads"
 
-    def download(self, formats, format_id=None):
+    def download(self, formats, format_id=None, *, expired_session=False):
         info = {"id": "offline", "title": "Offline audio regression", "formats": formats}
+        options = {"quiet": True, "noprogress": True}
+        if expired_session:
+            secret = Path(self.job_dir.name) / "cookies.txt"
+            secret.write_text("# Netscape HTTP Cookie File\n")
+            options["cookiefile"] = str(secret)
 
         class LocalMediaDownloader(ORIGINAL_YDL):
             def __init__(self, params):
                 super().__init__({**params, "enable_file_urls": True})
 
             def extract_info(self, url, download=True):
+                if self.params.get("cookiefile"):
+                    raise yt_dlp.utils.DownloadError(
+                        "ERROR: [Instagram] offline: Failed to parse JSON (caused by JSONDecodeError('<!DOCTYPE'))"
+                    )
                 return self.process_ie_result(copy.deepcopy(info), download=download)
 
         with patch.object(extractor, "DOWNLOAD_ROOT", self.download_root), \
-             patch.object(extractor, "_base_options", return_value={"quiet": True, "noprogress": True}), \
+             patch.object(extractor, "_base_options", return_value=options), \
              patch.object(extractor.yt_dlp, "YoutubeDL", LocalMediaDownloader):
             download = extractor.download_audio if (format_id or "").startswith("audio:") else extractor.download_video
             return download("https://www.instagram.com/reel/offline/", format_id)
+
+    def test_instagram_session_html_falls_back_for_both_outputs(self):
+        formats = [{**UNKNOWN, "url": self.combined.as_uri()}]
+        video = self.download(formats, "video:1080", expired_session=True)
+        self.assert_audible_aac(video)
+        audio = self.download(formats, "audio:mp3:128", expired_session=True)
+        self.assertTrue(audio.endswith(".mp3"))
+        self.assert_audible(audio)
 
     def test_mp3_from_combined_or_separate_track(self):
         for source in (

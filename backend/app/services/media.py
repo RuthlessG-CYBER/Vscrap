@@ -15,6 +15,16 @@ def extractor_error(exc: Exception) -> str:
     lower = message.lower()
     if "http error 429" in lower or "too many requests" in lower:
         return "The source is rate-limiting this backend. Wait before trying again."
+    if extractor.instagram_json_error(message):
+        return (
+            "Instagram returned a webpage instead of media details. "
+            "Check that the reel opens while signed out, then try again later."
+        )
+    if "[instagram]" in lower and "empty media response" in lower:
+        return (
+            "Instagram provided no video for this post. Check the link in a signed-out browser. "
+            "If the video plays there, Instagram may be limiting this server."
+        )
     if "http error 403" in lower or "sign in to confirm" in lower:
         return (
             "The source refused access from this backend. Check that the original post "
